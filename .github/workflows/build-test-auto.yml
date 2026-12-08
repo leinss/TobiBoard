@@ -71,8 +71,16 @@ jobs:
       - name: Fetch native libs (sherpa-onnx AAR)
         run: make fetch-native-libs
 
-      - name: Build with Gradle
-        run: ./gradlew --no-daemon lintDebug testDebugUnitTest
+      # The self-hosted runner caps a job at 5 GB. With gradle.properties' 4 GB
+      # heap plus the Kotlin compile daemon, a second JVM of about 2 GB, the
+      # kernel killed the build at that cap. Here Kotlin compiles inside the
+      # Gradle process, whose heap is capped at 3 GB, and lint runs in its own
+      # Gradle invocation after the tests.
+      - name: Unit tests
+        run: ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx3g -Pkotlin.compiler.execution.strategy=in-process testDebugUnitTest
+
+      - name: Lint
+        run: ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx3g -Pkotlin.compiler.execution.strategy=in-process lintDebug
 
       - name: Archive reports for failed job
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
