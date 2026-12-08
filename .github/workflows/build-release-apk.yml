@@ -117,8 +117,14 @@ jobs:
       - name: Fetch native libs (sherpa-onnx AAR)
         run: make fetch-native-libs
 
-      - name: Run release verification
-        run: ./gradlew --no-daemon lintDebug testDebugUnitTest
+      # Same memory settings as build-test-auto.yml, for the self-hosted
+      # runner's 5 GB cap: Kotlin compiles inside the Gradle process, whose
+      # heap is capped at 3 GB, and lint runs in its own invocation.
+      - name: Run release verification (unit tests)
+        run: ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx3g -Pkotlin.compiler.execution.strategy=in-process testDebugUnitTest
+
+      - name: Run release verification (lint)
+        run: ./gradlew --no-daemon -Dorg.gradle.jvmargs=-Xmx3g -Pkotlin.compiler.execution.strategy=in-process lintDebug
 
       - name: Build unsigned release APK
         shell: bash
