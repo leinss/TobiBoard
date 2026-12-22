@@ -105,15 +105,16 @@ internal fun applySpacing(text: String, ctx: VoiceInputManager.SpacingContext?):
 /**
  * What the user can do about a provider status, or null for a status with no text of its own.
  *
- * 403 is not a bad key: OpenRouter sends it when moderation refuses the content. Only 429 is a rate
- * limit; 503 means that the provider is down.
+ * 403 is not a bad key: OpenRouter sends it for a missing permission or a limit of the key, and also
+ * when moderation refuses the content, see [isModerationRefusal]. Only 429 is a rate limit; 503
+ * means that the provider is down.
  */
 @StringRes
 internal fun actionableErrorResId(statusCode: Int): Int? = when (statusCode) {
     400 -> R.string.ai_error_rejected_request
     401 -> R.string.ai_error_bad_key
     402 -> R.string.ai_error_out_of_credit
-    403 -> R.string.ai_error_refused_content
+    403 -> R.string.ai_error_key_not_allowed
     404 -> R.string.ai_error_model_not_found
     408 -> R.string.ai_error_timeout
     413 -> R.string.ai_error_too_large
@@ -132,6 +133,13 @@ internal fun actionableErrorResId(statusCode: Int): Int? = when (statusCode) {
 private fun isDataPolicyRefusal(e: OpenRouterException): Boolean =
     e.statusCode == 404 && e.errorBody.contains("data policy", ignoreCase = true)
 
+/** True for a 403 of the moderation: only that one has the reasons or the flagged text in its metadata. */
+private fun isModerationRefusal(e: OpenRouterException): Boolean {
+    if (e.statusCode != 403) return false
+    val metadata = errorObjectOf(e.errorBody)?.optJSONObject("metadata") ?: return false
+    return metadata.has("reasons") || metadata.has("flagged_input")
+}
+
 private val SENSITIVE_USER_FACING_PATTERNS: List<Pair<Regex, String>> = listOf(
     Regex("(?i)Bearer\\s+\\S+") to "Bearer ***",
     Regex("(?i)(\"?api[_-]?key\"?\\s*[:=]\\s*\"?)[^\"\\s,}]+") to "$1***",
@@ -147,6 +155,7 @@ internal fun safeUserFacingError(context: Context, e: Throwable, @StringRes fall
     if (e is LocalModelLoadException) return context.getString(R.string.text_fix_error_local_load_failed)
     if (e is OpenRouterException) {
         if (isDataPolicyRefusal(e)) return context.getString(R.string.ai_error_no_private_provider)
+        if (isModerationRefusal(e)) return context.getString(R.string.ai_error_refused_content)
         actionableErrorResId(e.statusCode)?.let { return context.getString(it) }
         val raw = e.message?.takeIf { it.isNotBlank() }
         if (raw != null) {

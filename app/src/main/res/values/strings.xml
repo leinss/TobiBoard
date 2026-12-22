@@ -1351,8 +1351,10 @@ New dictionary:
     <!-- HTTP 404 "matching your data policy": the model is there, but each provider of it can collect data -->
     <string name="ai_error_no_private_provider">No provider of this model meets your privacy settings. Pick another model.</string>
     <string name="ai_error_rejected_request">The model did not accept this request. Try a different model.</string>
-    <!-- HTTP 403: on OpenRouter a moderation refusal, not a bad API key -->
+    <!-- HTTP 403 with moderation data in the answer -->
     <string name="ai_error_refused_content">The AI provider refused this content.</string>
+    <!-- Any other HTTP 403: the key is valid, but a limit, a budget or a missing permission stops the request -->
+    <string name="ai_error_key_not_allowed">Your API key does not allow this request. Check its limit and permissions with the provider.</string>
     <string name="ai_error_too_large">The request is too large for this model. Make it shorter.</string>
     <!-- Text Fix or Translate: the model reply is longer than the limit; the app does not cut it (review R-02) -->
     <string name="ai_error_result_too_long">The result is too long. Select less text.</string>

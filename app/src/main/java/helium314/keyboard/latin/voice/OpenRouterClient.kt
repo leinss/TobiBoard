@@ -76,8 +76,8 @@ class OpenRouterClient(
         // Sanity cap to prevent pathological responses from consuming unbounded memory.
         // Real transcription responses are kilobytes; 1 MB is ~3 orders of magnitude of headroom.
         private const val MAX_RESPONSE_BYTES = 1_000_000L
-        // Error bodies are strictly for debug logging; cap them tightly so a misbehaving server
-        // can't make us buffer megabytes of HTML just to log a prefix.
+        // An error body only tells which error it is; cap it tightly so a misbehaving server can't
+        // make us buffer megabytes of HTML for that.
         private const val MAX_ERROR_BYTES = 64 * 1024L
         // Upper bound on how long we'll honor a server-supplied Retry-After, to stay responsive.
         private const val MAX_RETRY_AFTER_MS = 30_000L
@@ -89,14 +89,8 @@ class OpenRouterClient(
         const val STATUS_ANSWER_CUT = -6
         const val STATUS_CONTENT_FILTER = -7
         const val STATUS_NO_ZDR_ROUTE = -8
-        private val SENSITIVE_LOG_PATTERNS: List<Pair<Regex, String>> = listOf(
-            Regex("(?i)Bearer\\s+\\S+") to "Bearer ***",
-            Regex("(?i)Authorization\\s*[:=]\\s*\\S+") to "Authorization: ***",
-            Regex("(?i)X-Api-Key\\s*[:=]\\s*\\S+") to "X-Api-Key: ***",
-            Regex("(?i)(\"?api[_-]?key\"?\\s*[:=]\\s*\"?)[^\"\\s,}]+") to "$1***",
-            Regex("(?i)(\"?token\"?\\s*[:=]\\s*[\"']?)[^\"'\\s,}]+") to "$1***",
-            Regex("sk-[A-Za-z0-9_\\-]{10,}") to "sk-***",
-        )
+        /** An error code such as `invalid_api_key`. A key or a piece of text does not match it. */
+        private val ERROR_CODE_NAME = Regex("[a-z_]{1,40}")
         // Plain ASCII sentinel: org.json escapes control characters (e.g. U+0000 -> literal "\u0000"),
         // which used to make the placeholder un-findable in the serialized body. Unlikely to collide
         // with real content.
@@ -229,10 +223,7 @@ class OpenRouterClient(
             connection.outputStream.use { it.write(body) }
             val responseCode = connection.responseCode
             if (responseCode != HttpURLConnection.HTTP_OK) {
-                val errorBody = readErrorBodyCapped(connection.errorStream)
-                if (BuildConfig.DEBUG) Log.e(TAG, "API error $responseCode: ${sanitizeForLog(errorBody)}")
-                val retryAfterMs = parseRetryAfterMs(connection.getHeaderField("Retry-After"))
-                throw OpenRouterException("API error: $responseCode", responseCode, retryAfterMs, errorBody)
+                throw httpError(connection, responseCode)
             }
             val responseBody = readCappedString(connection.inputStream, MAX_RESPONSE_BYTES)
             return parseContent(responseBody, replacesText = true)
@@ -346,10 +337,7 @@ class OpenRouterClient(
 
             val responseCode = connection.responseCode
             if (responseCode != HttpURLConnection.HTTP_OK) {
-                val errorBody = readErrorBodyCapped(connection.errorStream)
-                if (BuildConfig.DEBUG) Log.e(TAG, "API error $responseCode: ${sanitizeForLog(errorBody)}")
-                val retryAfterMs = parseRetryAfterMs(connection.getHeaderField("Retry-After"))
-                throw OpenRouterException("API error: $responseCode", responseCode, retryAfterMs, errorBody)
+                throw httpError(connection, responseCode)
             }
 
             val responseBody = readCappedString(connection.inputStream, MAX_RESPONSE_BYTES)
@@ -420,10 +408,7 @@ class OpenRouterClient(
 
             val responseCode = connection.responseCode
             if (responseCode != HttpURLConnection.HTTP_OK) {
-                val errorBody = readErrorBodyCapped(connection.errorStream)
-                if (BuildConfig.DEBUG) Log.e(TAG, "API error $responseCode: ${sanitizeForLog(errorBody)}")
-                val retryAfterMs = parseRetryAfterMs(connection.getHeaderField("Retry-After"))
-                throw OpenRouterException("API error: $responseCode", responseCode, retryAfterMs, errorBody)
+                throw httpError(connection, responseCode)
             }
 
             val responseBody = readCappedString(connection.inputStream, MAX_RESPONSE_BYTES)
@@ -462,10 +447,7 @@ class OpenRouterClient(
 
             val responseCode = connection.responseCode
             if (responseCode != HttpURLConnection.HTTP_OK) {
-                val errorBody = readErrorBodyCapped(connection.errorStream)
-                if (BuildConfig.DEBUG) Log.e(TAG, "API error $responseCode: ${sanitizeForLog(errorBody)}")
-                val retryAfterMs = parseRetryAfterMs(connection.getHeaderField("Retry-After"))
-                throw OpenRouterException("API error: $responseCode", responseCode, retryAfterMs, errorBody)
+                throw httpError(connection, responseCode)
             }
 
             val responseBody = readCappedString(connection.inputStream, MAX_RESPONSE_BYTES)
@@ -501,7 +483,8 @@ class OpenRouterClient(
 
     /**
      * [replacesText]: the answer goes in place of the user's text. An answer that stopped early
-     * would delete the end of that text, so it is an error and not a result.
+     * would delete the end of that text, so it is an error and not a result. A provider that fails
+     * after it started to answer still sends status 200, with the error next to the partial text.
      */
     @VisibleForTesting
     internal fun parseContent(responseBody: String, replacesText: Boolean = false): String {
@@ -514,18 +497,32 @@ class OpenRouterClient(
         lastResponseTokens = parseTotalTokens(json)
         val choices = json.optJSONArray("choices")
         if (choices == null || choices.length() == 0) {
+            if (!json.isNull("error")) throw errorInAnswer(json)
             throw OpenRouterException("API response missing choices")
         }
-        if (replacesText) when (choices.optJSONObject(0)?.optString("finish_reason")) {
-            "length" -> throw OpenRouterException("The answer was cut short", STATUS_ANSWER_CUT)
-            "content_filter" -> throw OpenRouterException("The content filter stopped the answer", STATUS_CONTENT_FILTER)
+        val choice = choices.optJSONObject(0)
+        if (replacesText) {
+            if (choice?.isNull("error") == false) throw errorInAnswer(choice)
+            if (!json.isNull("error")) throw errorInAnswer(json)
+            when (choice?.optString("finish_reason")) {
+                "length" -> throw OpenRouterException("The answer was cut short", STATUS_ANSWER_CUT)
+                "content_filter" -> throw OpenRouterException("The content filter stopped the answer", STATUS_CONTENT_FILTER)
+                "error" -> throw errorInAnswer(choice)
+            }
         }
-        val message = choices.optJSONObject(0)?.optJSONObject("message")
+        val message = choice?.optJSONObject("message")
         val content = extractMessageText(message)
         if (content.isEmpty()) {
             throw OpenRouterException("API response missing content")
         }
         return content
+    }
+
+    /** The failure in the `error` of [holder]. Without a usable code it is a failure of the provider. */
+    private fun errorInAnswer(holder: JSONObject): OpenRouterException {
+        val error = holder.optJSONObject("error")
+        val status = error?.optInt("code")?.takeIf { it in 400..599 } ?: HttpURLConnection.HTTP_BAD_GATEWAY
+        return OpenRouterException("API error: $status", status, errorBody = JSONObject().put("error", error).toString())
     }
 
     @VisibleForTesting
@@ -534,7 +531,9 @@ class OpenRouterClient(
         message.optJSONObject("audio")?.optString("transcript")?.trim()?.takeIf { it.isNotEmpty() }?.let {
             return it
         }
-        val rawContent = message.opt("content") ?: return ""
+        // A null content is a value of its own in org.json, and its text is "null".
+        if (message.isNull("content")) return ""
+        val rawContent = message.opt("content")
         if (rawContent is String) return rawContent.trim()
         if (rawContent is JSONArray) {
             val parts = mutableListOf<String>()
@@ -547,7 +546,7 @@ class OpenRouterClient(
             }
             return parts.joinToString("\n").trim()
         }
-        return rawContent.toString().trim()
+        return rawContent?.toString()?.trim().orEmpty()
     }
 
     private fun parseTranscriptionContent(responseBody: String): String {
@@ -620,22 +619,26 @@ class OpenRouterClient(
         return buf.toString(Charsets.UTF_8.name())
     }
 
-    @VisibleForTesting
-    internal fun sanitizeForLog(body: String): String {
-        // Guard against the remote echoing our Authorization header or any api key field back to us.
-        // Our own key goes first and by value: a provider can echo it with no label around it, and
-        // the patterns only know labelled keys and the `sk-` prefix. After it, the patterns are
-        // ordered from most-specific to least so each substitution leaves subsequent ones with
-        // cleaner input to match against.
-        var sanitized = if (apiKey.isBlank()) body else body.replace(apiKey, "***")
-        for ((regex, replacement) in SENSITIVE_LOG_PATTERNS) {
-            sanitized = sanitized.replace(regex, replacement)
-        }
-        return sanitized
+    /**
+     * The exception for an answer that is not 200. The body stays out of the log: a moderation
+     * refusal quotes the user's text in it, and a provider can echo the request key.
+     */
+    private fun httpError(connection: HttpURLConnection, status: Int): OpenRouterException {
+        val errorBody = readErrorBodyCapped(connection.errorStream)
+        if (BuildConfig.DEBUG) Log.e(TAG, "API error $status, code ${errorCodeForLog(errorBody)}")
+        val retryAfterMs = parseRetryAfterMs(connection.getHeaderField("Retry-After"))
+        return OpenRouterException("API error: $status", status, retryAfterMs, errorBody)
+    }
+
+    /** `error.code` of [errorBody] when it is a number or a plain name, else "none". */
+    private fun errorCodeForLog(errorBody: String): String = when (val code = errorObjectOf(errorBody)?.opt("code")) {
+        is Int -> code.toString()
+        is String -> code.takeIf { ERROR_CODE_NAME.matches(it) } ?: "none"
+        else -> "none"
     }
 
     /**
-     * Reads up to [MAX_ERROR_BYTES] from [stream] for debug logging only. Unlike the success-path
+     * Reads up to [MAX_ERROR_BYTES] from [stream]. Unlike the success-path
      * reader, hitting the cap is not an error — we silently truncate so a misbehaving server can't
      * turn a 500 response into a second, bigger failure.
      */
@@ -687,6 +690,13 @@ class OpenRouterClient(
             lowerBody.contains("data retention") ||
             lowerBody.contains("no endpoint")
     }
+}
+
+/** The `error` object of an error body, or null when the body has none. */
+internal fun errorObjectOf(errorBody: String): JSONObject? = try {
+    JSONObject(errorBody).optJSONObject("error")
+} catch (_: JSONException) {
+    null
 }
 
 internal fun openHttpConnection(url: String): HttpURLConnection = URL(url).openConnection() as HttpURLConnection

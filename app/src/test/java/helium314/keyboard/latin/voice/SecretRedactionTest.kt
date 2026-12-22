@@ -34,13 +34,14 @@ class SecretRedactionTest {
     @get:Rule val tmp = TemporaryFolder()
 
     private val key = "not-a-real-key-7f3a"
+    private val userText = "see you at the clinic"
 
     /** Passes a length check, but no HTTP stack accepts it in a header. */
     private val badKey = "not-a-real-key-\u00e4-7f3a"
 
-    /** What a misbehaving provider can send back: our header, the bare key, and the key as JSON. */
+    /** What a provider can send back: our header, the key in more than one place, and the user's text. */
     private val echo: (FakeHttpConnection) -> String = { c ->
-        """{"error":{"message":"Bad key $key","request":{"Authorization":"${c.headers["Authorization"]}","api_key":"$key"}}}"""
+        """{"error":{"code":"$key","message":"Bad key $key","metadata":{"flagged_input":"$userText"},"request":{"Authorization":"${c.headers["Authorization"]}","api_key":"$key"}}}"""
     }
 
     @BeforeTest fun clearLogs() {
@@ -57,6 +58,7 @@ class SecretRedactionTest {
 
     private fun assertNoSecret(text: String) {
         assertFalse("7f3a" in text, "the key is in: $text")
+        assertFalse(userText in text, "the text of the user is in: $text")
     }
 
     private fun audio(): File = tmp.newFile().apply { writeBytes(ByteArray(64)) }
@@ -97,14 +99,29 @@ class SecretRedactionTest {
     )
 
     @Test
-    fun anErrorBodyThatEchoesTheKeyIsMaskedInTheLog() {
-        requests(key) { FakeHttpConnection(it, 401, echo) }.forEach { (name, send) ->
+    fun anErrorBodyIsNotLogged() {
+        requests(key) { FakeHttpConnection(it, 403, echo) }.forEach { (name, send) ->
             Log.clearForTests()
             val e = assertFailsWith<OpenRouterException>(name) { send() }
-            assertEquals("API error: 401", e.message, name)
+            assertEquals("API error: 403", e.message, name)
             // Without this line the test would also pass when nothing is logged at all.
-            assertTrue(Log.getLog().any { "Bad key ***" in it.message }, "$name logged ${Log.getLog()}")
+            assertEquals(listOf("API error 403, code none"), Log.getLog().map { it.message }, name)
             assertNoSecretLogged()
+        }
+    }
+
+    @Test
+    fun theErrorCodeIsLoggedWhenItIsANumberOrAName() {
+        mapOf(
+            """{"error":{"code":403,"message":"$key"}}""" to "403",
+            """{"error":{"code":"invalid_api_key","message":"$key"}}""" to "invalid_api_key",
+            """{"error":{"code":"$userText"}}""" to "none",
+            "<html>$key</html>" to "none",
+        ).forEach { (body, code) ->
+            Log.clearForTests()
+            val send = requests(key) { FakeHttpConnection(it, 401, { body }) }.values.first()
+            assertFailsWith<OpenRouterException> { send() }
+            assertEquals(listOf("API error 401, code $code"), Log.getLog().map { it.message }, body)
         }
     }
 

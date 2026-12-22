@@ -72,7 +72,7 @@ class SafeUserFacingErrorTest {
         mapOf(
             401 to R.string.ai_error_bad_key,
             402 to R.string.ai_error_out_of_credit,
-            403 to R.string.ai_error_refused_content,
+            403 to R.string.ai_error_key_not_allowed,
             404 to R.string.ai_error_model_not_found,
             429 to R.string.voice_error_rate_limited,
             503 to R.string.ai_error_provider_down,
@@ -87,6 +87,19 @@ class SafeUserFacingErrorTest {
             context.getString(R.string.ai_error_no_private_provider),
             messageFor(404, "No endpoints found matching your data policy"),
         )
+    }
+
+    @Test
+    fun onlyAModerationRefusalSaysThatTheContentWasRefused() {
+        val refused = context.getString(R.string.ai_error_refused_content)
+        val notAllowed = context.getString(R.string.ai_error_key_not_allowed)
+        mapOf(
+            """{"error":{"code":403,"message":"x","metadata":{"reasons":["violence"],"flagged_input":"some te...","provider_name":"p"}}}""" to refused,
+            """{"error":{"code":403,"message":"Key limit exceeded (monthly limit)."}}""" to notAllowed,
+            """{"error":{"code":403,"message":"x","metadata":{"provider_name":"p"}}}""" to notAllowed,
+            """{"error":"forbidden"}""" to notAllowed,
+            "<html>reasons</html>" to notAllowed,
+        ).forEach { (body, message) -> assertEquals(message, messageFor(403, body), body) }
     }
 
     @Test

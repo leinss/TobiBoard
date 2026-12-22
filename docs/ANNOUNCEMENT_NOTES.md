@@ -80,8 +80,7 @@ Two bullets are unchanged and now carry more evidence than they did:
 - "No account, no API key required for the default LOCAL path" stays. `Defaults.kt:183,184,230`.
 - "API keys encrypted with Android Keystore, scrubbed from logs" stays, and is now verified
   rather than asserted: no `Log.*` call in `app/src/main/java` interpolates a key or token, and
-  the four calls that print a response body go through `OpenRouterClient.sanitizeForLog` and are
-  debug-gated.
+  a failed request logs its status and error code, never the response body.
 
 ## § 1 Claims to AVOID
 

@@ -56,6 +56,40 @@ class OpenRouterParsingTest {
     }
 
     @Test
+    fun aProviderErrorAfterAPartOfTheAnswerDoesNotReplaceTheText() {
+        val error = """{"code":503,"message":"x"}"""
+        val partial = """"message":{"content":"Hello th"}"""
+        mapOf(
+            """{"choices":[{"finish_reason":"error","error":$error,$partial}]}""" to 503,
+            """{"choices":[{"finish_reason":"stop","error":$error,$partial}]}""" to 503,
+            """{"error":$error,"choices":[{"finish_reason":"stop",$partial}]}""" to 503,
+            answer("error") to 502, // no error object, so no code
+        ).forEach { (body, status) ->
+            val e = assertThrows(body, OpenRouterException::class.java) { client.parseContent(body, replacesText = true) }
+            assertEquals(body, status, e.statusCode)
+        }
+    }
+
+    @Test
+    fun anErrorWithoutAnAnswerKeepsItsCode() {
+        val e = assertThrows(OpenRouterException::class.java) {
+            client.parseContent("""{"error":{"code":402,"message":"x"}}""")
+        }
+        assertEquals(402, e.statusCode)
+    }
+
+    @Test
+    fun anErrorThatIsNullIsNoError() {
+        val body = """{"error":null,"choices":[{"error":null,"finish_reason":"stop","message":{"content":"Hello"}}]}"""
+        assertEquals("Hello", client.parseContent(body, replacesText = true))
+    }
+
+    @Test
+    fun aNullContentIsNotTheWordNull() {
+        assertEquals("", client.extractMessageText(JSONObject("""{"content":null}""")))
+    }
+
+    @Test
     fun aCompleteAnswerReplacesTheText() {
         assertEquals("Hello th", client.parseContent(answer("stop"), replacesText = true))
     }
@@ -64,6 +98,7 @@ class OpenRouterParsingTest {
     fun aDictationThatStoppedEarlyIsKept() {
         // It is inserted and replaces nothing, so a part of the transcript is better than none.
         assertEquals("Hello th", client.parseContent(answer("length")))
+        assertEquals("Hello th", client.parseContent(answer("error")))
     }
 
     @Test
