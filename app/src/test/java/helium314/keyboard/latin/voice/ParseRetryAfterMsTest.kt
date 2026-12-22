@@ -2,7 +2,6 @@
 package helium314.keyboard.latin.voice
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -48,15 +47,17 @@ class ParseRetryAfterMsTest {
     }
 
     @Test
-    fun httpDateTenSecondsInFutureIsApproximatelyTenThousandMs() {
-        val futureMs = System.currentTimeMillis() + 10_000L
-        // RFC 1123 / HTTP-date format.
-        val formatter = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("GMT")
-        }
-        val header = formatter.format(Date(futureMs))
-        val parsed = client.parseRetryAfterMs(header)
-        assertTrue("expected ~10000ms, got $parsed", parsed in 8_000L..12_000L)
+    fun httpDateIsTheTimeFromNowUntilThatDate() {
+        // The clock is fixed: with the real one, a pause between the test and the client counted
+        // as part of the delay.
+        val nowMs = 1_700_000_000_000L
+        assertEquals(10_000L, client.parseRetryAfterMs(httpDate(nowMs + 10_000L), nowMs))
+    }
+
+    @Test
+    fun httpDateInThePastReturnsZero() {
+        val nowMs = 1_700_000_000_000L
+        assertEquals(0L, client.parseRetryAfterMs(httpDate(nowMs - 10_000L), nowMs))
     }
 
     @Test
@@ -68,4 +69,10 @@ class ParseRetryAfterMsTest {
     fun negativeNumberReturnsMinusOne() {
         assertEquals(-1L, client.parseRetryAfterMs("-5"))
     }
+
+    /** RFC 1123 format, which has no milliseconds. */
+    private fun httpDate(epochMs: Long): String =
+        SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("GMT") }
+            .format(Date(epochMs))
 }
