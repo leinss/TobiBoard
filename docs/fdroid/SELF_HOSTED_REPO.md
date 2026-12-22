@@ -108,6 +108,7 @@ git-ignored. It runs `fdroid update` and prints the resulting fingerprint.
 |------|-----------|
 | `fdroid/config.template.yml` | ✅ yes (no secrets) |
 | `fdroid/.gitignore` | ✅ yes |
+| `fdroid/metadata/xyz.leinss.TobiBoard.yml` (license, links, AntiFeatures) | ✅ yes |
 | `fdroid/config.yml`, `fdroid/keystore.p12`, `fdroid/repo/` | ❌ never (gitignored / CI-only) |
 | GitHub secrets `FDROID_*` | ❌ never in git |
 
