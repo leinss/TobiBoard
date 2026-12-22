@@ -23,6 +23,7 @@ import helium314.keyboard.latin.common.StringUtils
 import helium314.keyboard.latin.inputlogic.InputLogic
 import helium314.keyboard.latin.inputlogic.SpaceState
 import helium314.keyboard.latin.settings.Settings
+import helium314.keyboard.latin.suggestions.SuggestionStripView
 import helium314.keyboard.latin.utils.ScriptUtils
 import helium314.keyboard.latin.utils.SubtypeSettings
 import helium314.keyboard.latin.utils.getTimestampFormatter
@@ -146,19 +147,79 @@ class InputLogicTest {
         assertEquals(0, pendingBufferSize)
     }
 
+    // --- a dictation belongs to the field it was started in ---
+
     @Test fun aRestartOnAnotherFieldTypeStopsTheRecording() {
-        reset()
-        val voice = Mockito.mock(VoiceInputManager::class.java)
-        Mockito.`when`(voice.getState()).thenReturn(VoiceInputManager.State.RECORDING)
-        LatinIME::class.java.getDeclaredField("mVoiceInputManager").apply { isAccessible = true }.set(latinIME, voice)
+        val voice = startDictation()
 
         restartInput()
-        Mockito.verify(voice, Mockito.never()).cancelForLifecycle() // the same field again
+        assertEquals(VoiceInputManager.State.RECORDING, voice.getState()) // the same field again
 
         // One view that hosts more than one field restarts the input without finishing it first.
         currentInputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         restartInput()
-        Mockito.verify(voice).cancelForLifecycle()
+        assertEquals(VoiceInputManager.State.IDLE, voice.getState())
+    }
+
+    @Test fun aRotationInTheSameFieldKeepsTheDictation() {
+        listOf(VoiceInputManager.State.RECORDING, VoiceInputManager.State.TRANSCRIBING).forEach { state ->
+            val voice = startDictation(state)
+            rotate()
+            assertEquals(state, voice.getState())
+            voice.cancelRecording()
+        }
+    }
+
+    @Test fun aStartInAnotherFieldStopsTheDictationWithoutAFinishCall() {
+        val otherFields = listOf(
+            EditorInfo().apply { inputType = InputType.TYPE_CLASS_NUMBER },
+            EditorInfo().apply { inputType = currentInputType; fieldId = 7 },
+            EditorInfo().apply { inputType = currentInputType; packageName = "org.mozilla.firefox" },
+        )
+        for (state in listOf(VoiceInputManager.State.RECORDING, VoiceInputManager.State.TRANSCRIBING)) {
+            for (other in otherFields) {
+                val voice = startDictation(state)
+                latinIME.mHandler.onStartInput(other, false)
+                latinIME.mHandler.onStartInputView(other, false)
+                handleMessages()
+                assertEquals(VoiceInputManager.State.IDLE, voice.getState(), "$state ${other.inputType} ${other.fieldId} ${other.packageName}")
+            }
+        }
+    }
+
+    @Test fun anotherFieldRightAfterARotationStopsTheDictation() {
+        val voice = startDictation()
+        rotate()
+        // For a short time after a rotation the handler drops the calls for an equivalent field.
+        // ShadowHandler keeps the message out of the queue that hasMessages() reads.
+        latinIME.mHandler.sendMessageAtTime(Message.obtain(latinIME.mHandler, 1 /* MSG_PENDING_IMS_CALLBACK */), Long.MAX_VALUE)
+
+        fun startAgain(ei: EditorInfo) {
+            latinIME.mHandler.onFinishInputView(true)
+            latinIME.mHandler.onStartInput(ei, false)
+            latinIME.mHandler.onStartInputView(ei, false)
+        }
+        startAgain(EditorInfo().apply { inputType = currentInputType })
+        assertEquals(VoiceInputManager.State.RECORDING, voice.getState())
+        startAgain(EditorInfo().apply { inputType = currentInputType; fieldId = 7 })
+        assertEquals(VoiceInputManager.State.IDLE, voice.getState())
+        latinIME.mHandler.removeAllMessages()
+        handleMessages()
+    }
+
+    @Test fun afterARotationTheVoiceOverlayIsTheLastThingDrawn() {
+        // The cursor touches a word, so the start of input also asks for the suggestions of that word.
+        setText("hello")
+        startDictation()
+        val strip = Mockito.mock(SuggestionStripView::class.java)
+        LatinIME::class.java.getDeclaredField("mSuggestionStripView").apply { isAccessible = true }.set(latinIME, strip)
+        val drawn = mutableListOf<String>()
+        Mockito.doAnswer { drawn += "suggestions" }.`when`(strip).setSuggestions(Mockito.any(), Mockito.anyBoolean())
+        Mockito.doAnswer { drawn += "overlay" }.`when`(strip).showRecordingOverlay()
+
+        rotate()
+
+        assertEquals("overlay", drawn.lastOrNull())
     }
 
     @Test fun exhaustedResetRetriesUngateInputInsteadOfHidingTheKeyboard() {
@@ -976,6 +1037,31 @@ class InputLogicTest {
         latinIME.mHandler.onStartInputView(ei, false)
         handleMessages() // this is important so the composing span is set correctly
         checkConnectionConsistency()
+    }
+
+    private fun startDictation(state: VoiceInputManager.State = VoiceInputManager.State.RECORDING): VoiceInputManager {
+        val voice = LatinIME::class.java.getDeclaredField("mVoiceInputManager").apply { isAccessible = true }.get(latinIME) as VoiceInputManager
+        voice.onRecorderStarted()
+        if (state != VoiceInputManager.State.RECORDING) {
+            fun set(name: String, value: Any?) =
+                VoiceInputManager::class.java.getDeclaredField(name).apply { isAccessible = true }.set(voice, value)
+            set("transcriptionEditorSessionId", latinIME.editorSessionId)
+            set("state", state)
+        }
+        return voice
+    }
+
+    // the calls of InputMethodService.resetStateForNewConfiguration: no finish call, and the view
+    // starts with restarting = false
+    private fun rotate() {
+        val ei = EditorInfo()
+        ei.inputType = currentInputType
+        ei.initialSelStart = selectionStart
+        ei.initialSelEnd = selectionEnd
+        latinIME.mHandler.startOrientationChanging()
+        latinIME.mHandler.onStartInput(ei, true)
+        latinIME.mHandler.onStartInputView(ei, false)
+        handleMessages()
     }
 
     // the app restarts the input of the view that already has the focus

@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.annotation.StringRes
+import androidx.annotation.VisibleForTesting
 import helium314.keyboard.latin.BuildConfig
 import helium314.keyboard.latin.R
 import helium314.keyboard.latin.permissions.PermissionsUtil
@@ -229,6 +230,8 @@ class VoiceInputManager(
     // The provider backing the in-flight transcription, so a lifecycle-driven cancel can spare a
     // local decode (see cancelForLifecycle). Only meaningful while state == TRANSCRIBING.
     @Volatile private var currentProvider: AiProvider? = null
+    // The editor the live recording was started in; see startedInAnotherEditor.
+    @Volatile private var recordingEditorSessionId: String? = null
     // The editor the in-flight transcription was started in; see transcriptionMayCommit.
     @Volatile private var transcriptionEditorSessionId: String? = null
     // The one failed clip kept for [retryLastTranscription]. Held only as long as
@@ -237,6 +240,16 @@ class VoiceInputManager(
     private val purgeRetryAudioRunnable = Runnable { purgeRetryAudio() }
 
     fun getState() = state
+
+    /**
+     * True when a recording or a transcription is in progress and [current] is not the editor it was
+     * started in. As in [transcriptionMayCommit], an unknown id does not count as another editor.
+     */
+    fun startedInAnotherEditor(current: String?): Boolean = when (state) {
+        State.IDLE -> false
+        State.RECORDING -> !transcriptionMayCommit(recordingEditorSessionId, current)
+        State.PREPARING, State.TRANSCRIBING -> !transcriptionMayCommit(transcriptionEditorSessionId, current)
+    }
 
     /** Names the missing setup step, then hands the settings destination over. See [SetupGap]. */
     private fun openSettingsFor(gap: SetupGap) {
@@ -383,6 +396,13 @@ class VoiceInputManager(
             return
         }
 
+        onRecorderStarted()
+    }
+
+    /** The microphone is open. The recording belongs to the editor that has the focus now. */
+    @VisibleForTesting
+    internal fun onRecorderStarted() {
+        recordingEditorSessionId = callbacks.getEditorSessionId()
         state = State.RECORDING
         callbacks.onRecordingStarted()
     }
