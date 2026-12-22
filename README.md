@@ -104,7 +104,7 @@ make fetch-native-libs   # downloads the sherpa-onnx AAR into app/libs/ (not ven
 ./gradlew assembleDebug
 ```
 
-The `sherpa-onnx` AAR is not committed to the repo; `make fetch-native-libs` downloads it (~54 MB) from the upstream sherpa-onnx GitHub release before the Gradle build can resolve it. `make build-fast` runs this step automatically.
+The `sherpa-onnx` AAR is not committed to the repo; `make fetch-native-libs` downloads it (~54 MB) from the upstream sherpa-onnx GitHub release before the Gradle build can resolve it. `make build-debug-fast` runs this step automatically.
 
 Needs JDK 21 (six emoji and grapheme unit tests need the text iterator of JDK 20 or later), Android SDK 36, NDK `28.0.13004108`. APK lands in `app/build/outputs/apk/debug/`.
 
