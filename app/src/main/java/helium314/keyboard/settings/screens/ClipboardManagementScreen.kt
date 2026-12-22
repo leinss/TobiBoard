@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package helium314.keyboard.settings.screens
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -27,6 +29,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import helium314.keyboard.latin.ClipboardHistoryEntry
+import helium314.keyboard.latin.ClipboardHistoryManager
 import helium314.keyboard.latin.R
 import helium314.keyboard.latin.database.ClipboardDao
 import helium314.keyboard.settings.SearchScreen
@@ -79,6 +82,8 @@ fun ClipboardManagementScreen(onClickBack: () -> Unit) {
                         },
                         onAnnotate = { editingAnnotationFor = item },
                         onDelete = {
+                            val clipboardManager = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            ClipboardHistoryManager.clearPrimaryClipIfSame(clipboardManager, item.text)
                             dao?.deleteById(item.id)
                             revision++
                         }

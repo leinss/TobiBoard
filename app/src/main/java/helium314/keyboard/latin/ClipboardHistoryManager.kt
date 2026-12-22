@@ -84,11 +84,10 @@ class ClipboardHistoryManager(
     }
 
     override fun onPrimaryClipChanged() {
+        // A new clip can show as a suggestion again, also when history is off (R-40).
+        dontShowCurrentSuggestion = false
         // Make sure we read clipboard content only if history settings is set
-        if (latinIME.mSettings.current.mClipboardHistoryEnabled) {
-            fetchPrimaryClip()
-            dontShowCurrentSuggestion = false
-        }
+        if (latinIME.mSettings.current.mClipboardHistoryEnabled) fetchPrimaryClip()
     }
 
     /**
@@ -146,6 +145,7 @@ class ClipboardHistoryManager(
     }
 
     fun deleteEntryById(id: Long) {
+        clipboardDao?.getOrNull(id)?.let { clearPrimaryClipIfSame(clipboardManager, it.text) }
         clipboardDao?.deleteById(id)
     }
 
@@ -158,8 +158,9 @@ class ClipboardHistoryManager(
     fun canRemove(index: Int) = clipboardDao?.isPinned(index) == false
 
     fun removeEntry(index: Int) {
-        if (canRemove(index))
-            clipboardDao?.deleteClipAt(index)
+        if (!canRemove(index)) return
+        clipboardDao?.getAt(index)?.let { clearPrimaryClipIfSame(clipboardManager, it.text) }
+        clipboardDao?.deleteClipAt(index)
     }
 
     fun sortHistoryEntries() {
@@ -260,6 +261,16 @@ class ClipboardHistoryManager(
             if (description != null && !isTextClip(description)) return null
             if (skipSensitive && ClipboardManagerCompat.getClipSensitivity(description) == true) return null
             return cappedClipText(clipData.getItemAt(0)?.text)
+        }
+
+        /**
+         * Clears the system clip when it has [text]. Call it for each clip the user deletes: the
+         * next start of the keyboard reads the system clip and would add the text to the history
+         * again (R-11).
+         */
+        fun clearPrimaryClipIfSame(clipboardManager: ClipboardManager, text: String) {
+            if (clipText(clipboardManager.primaryClip, skipSensitive = false)?.toString() != text) return
+            ClipboardManagerCompat.clearPrimaryClip(clipboardManager)
         }
 
         /** The clip is flagged sensitive, or the field is a password field. */

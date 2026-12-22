@@ -5,10 +5,13 @@ import android.content.ContentValues
 import androidx.test.core.app.ApplicationProvider
 import helium314.keyboard.latin.App
 import helium314.keyboard.latin.ClipboardHistoryManager
+import helium314.keyboard.latin.utils.Log
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowLog
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -143,5 +146,52 @@ class ClipboardDaoTest {
         dao.addPinnedClip(1L, "a".repeat(ClipboardHistoryManager.MAX_CLIP_TEXT_LENGTH + 1))
         assertEquals(0, dao.count())
         assertEquals(null, rawTextColumn(), "nothing should have reached the database")
+    }
+
+    /** Makes each [operation] on the table fail, as a full disk or an IO error does. */
+    private fun withFailing(operation: String, block: () -> Unit) {
+        val db = Database.getInstance(context).writableDatabase
+        db.execSQL("CREATE TRIGGER fail_write BEFORE $operation ON CLIPBOARD BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        try {
+            block()
+        } finally {
+            db.execSQL("DROP TRIGGER fail_write")
+        }
+    }
+
+    @Test
+    fun aFailedInsertIsNotKeptInMemoryAndDoesNotLogTheClip() {
+        val dao = daoWith(NoKeystoreCipher)
+        Log.clearForTests()
+        ShadowLog.clear()
+        withFailing("INSERT") { dao.addClip(1_000L, false, "private clip") }
+
+        assertEquals(0, dao.count(), "a clip that is not in the database must not look stored")
+        assertTrue(Log.getLog().any { "clipboard write failed" in it.message })
+        val lines = Log.getLog().map { it.message } +
+            ShadowLog.getLogs().map { "${it.msg} ${it.throwable?.stackTraceToString()}" }
+        lines.forEach { assertFalse("private clip" in it, it) }
+    }
+
+    @Test
+    fun aFailedUpdateOrDeleteDoesNotThrow() {
+        val dao = daoWith(NoKeystoreCipher)
+        dao.addClip(1_000L, false, "first")
+        dao.addClip(2_000L, false, "second")
+        withFailing("UPDATE") {
+            dao.addClip(3_000L, false, "first") // moves the existing clip to the top
+            dao.togglePinned(dao.getAt(0).id)
+            dao.incrementUseCount(dao.getAt(0).id)
+            dao.setAnnotation(dao.getAt(0).id, "note")
+        }
+        withFailing("DELETE") {
+            dao.deleteById(dao.getAt(0).id)
+            dao.deleteClipAt(0)
+            dao.addClip(4_000L, false, "third")
+            dao.clearNonPinned()
+            dao.addClip(5_000L, false, "fourth")
+            dao.clear()
+        }
+        assertEquals(0, dao.count())
     }
 }
