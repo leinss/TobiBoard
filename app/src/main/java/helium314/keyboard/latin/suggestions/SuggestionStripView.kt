@@ -46,6 +46,7 @@ import helium314.keyboard.latin.SuggestedWords.SuggestedWordInfo
 import helium314.keyboard.latin.common.ColorType
 import helium314.keyboard.latin.common.Colors
 import helium314.keyboard.latin.common.Constants
+import helium314.keyboard.latin.common.wordForDictionary
 import helium314.keyboard.latin.define.DebugFlags
 import helium314.keyboard.latin.settings.DebugSettings
 import helium314.keyboard.latin.settings.Defaults
@@ -766,7 +767,7 @@ class SuggestionStripView(context: Context, attrs: AttributeSet?, defStyle: Int)
         // Not wordView.text: the layout can shorten it with an ellipsis.
         val index = wordView.tag as? Int ?: return
         if (index >= suggestedWords.size()) return
-        val word = suggestedWords.getInfo(index).word
+        val word = wordForDictionary(suggestedWords.getInfo(index).word)
         listener.addToDictionary(word)
         moreSuggestionsView.dismissPopupKeysPanel()
         // Drop the "+" icon and its tap handler; the word becomes valid on the next suggestions query.

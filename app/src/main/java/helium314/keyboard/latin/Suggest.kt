@@ -14,6 +14,7 @@ import helium314.keyboard.latin.common.ComposedData
 import helium314.keyboard.latin.common.Constants
 import helium314.keyboard.latin.common.InputPointers
 import helium314.keyboard.latin.common.StringUtils
+import helium314.keyboard.latin.common.looksLikeEmailAddress
 import helium314.keyboard.latin.define.DebugFlags
 import helium314.keyboard.latin.define.DecoderSpecificConstants.SHOULD_AUTO_CORRECT_USING_NON_WHITE_LISTED_SUGGESTION
 import helium314.keyboard.latin.define.DecoderSpecificConstants.SHOULD_REMOVE_PREVIOUSLY_REJECTED_SUGGESTION
@@ -81,7 +82,8 @@ class Suggest(private val mDictionaryFacilitator: DictionaryFacilitator) {
         val capsMode = getCapsModeForTyping(wordComposer, keyboard)
         val suggestionsContainer = ArrayList(suggestionResults)
         capitalizeAndAddTrailingSingleQuotes(suggestionsContainer, capsMode, trailingSingleQuotesCount, mDictionaryFacilitator.mainLocale)
-        val capitalizedTypedWord = capitalize(typedWordString, capsMode, mDictionaryFacilitator.mainLocale)
+        val capitalizedTypedWord = if (looksLikeEmailAddress(typedWordString)) typedWordString
+            else capitalize(typedWordString, capsMode, mDictionaryFacilitator.mainLocale)
 
         // store the original SuggestedWordInfo for typed word, as it will be removed
         // we may want to re-add it in case auto-correction happens, so that the original word can at least be selected
@@ -208,6 +210,7 @@ class Suggest(private val mDictionaryFacilitator: DictionaryFacilitator) {
             // If the word is mostly caps, we never auto-correct because this is almost certainly intentional.
             // This includes a word in all caps: an abbreviation that is not in the dictionary must stay as typed.
             || wordComposer.isMostlyCaps
+            || looksLikeEmailAddress(typedWordString) // an address can differ from a known one in a single letter
             || wordComposer.isResumed // We never auto-correct when suggestions are resumed because it would be unexpected
             // If we don't have a main dictionary, we never want to auto-correct. The reason
             // for this is, the user may have a contact whose name happens to match a valid
@@ -395,6 +398,7 @@ class Suggest(private val mDictionaryFacilitator: DictionaryFacilitator) {
         private fun capitalizeAndAddTrailingSingleQuotes(
             wordInfo: SuggestedWordInfo, locale: Locale, capsMode: Int, trailingSingleQuotesCount: Int
         ): SuggestedWordInfo {
+            if (looksLikeEmailAddress(wordInfo.mWord)) return wordInfo // suggest it as the user saved it
             var capitalizedWord = capitalize(wordInfo.mWord, capsMode, locale)
             // Appending quotes is here to help people quote words. However, it's not helpful
             // when they type words with quotes toward the end like "it's" or "didn't", where

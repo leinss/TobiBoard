@@ -467,6 +467,23 @@ class SuggestTest {
         assertEquals(listOf("BUR", "BUT", "BIT", "BUY", "😢", "BUTTER"), result4.mSuggestedWordInfoList.map { it.mWord })
     }
 
+    @Test fun `an e-mail address is neither corrected nor capitalized`() {
+        enableAutocorrect(thresholdVeryAggressive)
+        tapTypingSuggestions = suggestionResults(listOf(suggestion("max.muster@example.com", 1900000), suggestion("Muster", 900000)))
+
+        // one letter differs from the known address
+        val typed = "max.mustor@example.com"
+        for (mode in listOf(WordComposer.CAPS_MODE_OFF, WordComposer.CAPS_MODE_MANUAL_SHIFTED)) {
+            val result = getSuggestedWords(false, typed, mode)
+            assert(!result.mWillAutoCorrect)
+            assertEquals(listOf(typed, "max.muster@example.com", "Muster"), result.mSuggestedWordInfoList.map { it.mWord })
+        }
+
+        // the first letters at the start of a sentence
+        val result = getSuggestedWords(false, "Ma", WordComposer.CAPS_MODE_OFF)
+        assert("max.muster@example.com" in result.mSuggestedWordInfoList.map { it.mWord })
+    }
+
     @Test fun `suggestions use manual caps modes`() {
         // added in https://github.com/HeliBorg/HeliBoard/pull/1807 / cb0eae695f0cbd061e5bbcc416d6e14d18d869d8
         // manual caps mode can be set any time, even if there are already suggestions
