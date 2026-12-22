@@ -79,6 +79,14 @@ class OpenRouterClient(
         private const val MAX_ERROR_BYTES = 64 * 1024L
         // Upper bound on how long we'll honor a server-supplied Retry-After, to stay responsive.
         private const val MAX_RETRY_AFTER_MS = 30_000L
+        /**
+         * Status codes of an [OpenRouterException] that no server sends. ANSWER_CUT and
+         * CONTENT_FILTER: the text answer stopped early. NO_ZDR_ROUTE: no provider of the model
+         * offers zero data retention. A second request gives the same result, so there is no retry.
+         */
+        const val STATUS_ANSWER_CUT = -6
+        const val STATUS_CONTENT_FILTER = -7
+        const val STATUS_NO_ZDR_ROUTE = -8
         private val SENSITIVE_LOG_PATTERNS: List<Pair<Regex, String>> = listOf(
             Regex("(?i)Bearer\\s+\\S+") to "Bearer ***",
             Regex("(?i)Authorization\\s*[:=]\\s*\\S+") to "Authorization: ***",
@@ -156,7 +164,7 @@ class OpenRouterClient(
                 if (provider == AiProvider.OPENROUTER && enforceZdr && e.isZdrRouteUnavailable()) {
                     throw OpenRouterException(
                         "No zero data retention route is available for this model",
-                        e.statusCode,
+                        STATUS_NO_ZDR_ROUTE,
                         e.retryAfterMs,
                         e.errorBody,
                     )
@@ -222,7 +230,7 @@ class OpenRouterClient(
                 throw OpenRouterException("API error: $responseCode", responseCode, retryAfterMs, errorBody)
             }
             val responseBody = readCappedString(connection.inputStream, MAX_RESPONSE_BYTES)
-            return parseContent(responseBody)
+            return parseContent(responseBody, replacesText = true)
         } finally {
             activeConnection = null
             connection.disconnect()
@@ -486,8 +494,12 @@ class OpenRouterClient(
         out.writeBytes("\r\n")
     }
 
+    /**
+     * [replacesText]: the answer goes in place of the user's text. An answer that stopped early
+     * would delete the end of that text, so it is an error and not a result.
+     */
     @VisibleForTesting
-    internal fun parseContent(responseBody: String): String {
+    internal fun parseContent(responseBody: String, replacesText: Boolean = false): String {
         val json = try {
             JSONObject(responseBody)
         } catch (e: JSONException) {
@@ -498,6 +510,10 @@ class OpenRouterClient(
         val choices = json.optJSONArray("choices")
         if (choices == null || choices.length() == 0) {
             throw OpenRouterException("API response missing choices")
+        }
+        if (replacesText) when (choices.optJSONObject(0)?.optString("finish_reason")) {
+            "length" -> throw OpenRouterException("The answer was cut short", STATUS_ANSWER_CUT)
+            "content_filter" -> throw OpenRouterException("The content filter stopped the answer", STATUS_CONTENT_FILTER)
         }
         val message = choices.optJSONObject(0)?.optJSONObject("message")
         val content = extractMessageText(message)

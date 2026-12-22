@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package helium314.keyboard.latin.voice
 
+import helium314.keyboard.latin.R
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -43,6 +45,27 @@ class TextFixStateMachineTest {
         assertFalse(TextFixManager.isNoChange("teh quick brown fox", "the quick brown fox"))
         // Whitespace inside the text is a change: re-spacing is a fix the user asked for.
         assertFalse(TextFixManager.isNoChange("hello  world", "hello world"))
+    }
+
+    @Test
+    fun aReplyLongerThanTheInputLimitIsOfferedWhole() {
+        // The longest accepted input is 10000 characters, and a correction usually adds a few.
+        assertNull(TextFixManager.proposalErrorResId("a".repeat(10_000), "a".repeat(10_500)))
+    }
+
+    @Test
+    fun aReplyOverTheLimitIsAnErrorAndNotACutProposal() {
+        assertEquals(
+            R.string.ai_error_result_too_long,
+            TextFixManager.proposalErrorResId("a".repeat(10_000), "a".repeat(20_001)),
+        )
+    }
+
+    @Test
+    fun aBlankOrUnchangedReplyIsNotOffered() {
+        assertEquals(R.string.text_fix_error_empty, TextFixManager.proposalErrorResId("text", " \n"))
+        assertEquals(R.string.text_fix_no_change_needed, TextFixManager.proposalErrorResId("text ", "text"))
+        assertNull(TextFixManager.proposalErrorResId("teh", "the"))
     }
 
     @Test

@@ -1242,7 +1242,7 @@ New dictionary:
     <string name="voice_speech_engine_on_device">On-device (offline)</string>
     <string name="voice_speech_engine_on_device_unavailable">On-device (offline) — not installed</string>
     <string name="voice_on_device_unavailable_title">Offline dictation is not installed</string>
-    <string name="voice_on_device_unavailable_message">This device has no speech recognition service with an offline model, so WisprBoard cannot dictate without a connection. The engine stays on Cloud AI until you add one.\n\nTo set it up:\n\n1. Install a speech recognition service. On most devices this is Google\'s “Speech Recognition &amp; Synthesis” app.\n\n2. Download the language you dictate in. Open Settings → System → Languages &amp; input → On-device speech recognition. On some devices this is in the Google app instead, under Settings → Voice → Offline speech recognition.\n\n3. Come back here and select On-device again.</string>
+    <string name="voice_on_device_unavailable_message">This device has no speech recognition service with an offline model, so TobiBoard cannot dictate without a connection. The engine stays on Cloud AI until you add one.\n\nTo set it up:\n\n1. Install a speech recognition service. On most devices this is Google\'s “Speech Recognition &amp; Synthesis” app.\n\n2. Download the language you dictate in. Open Settings → System → Languages &amp; input → On-device speech recognition. On some devices this is in the Google app instead, under Settings → Voice → Offline speech recognition.\n\n3. Come back here and select On-device again.</string>
     <string name="voice_on_device_open_settings">Open speech settings</string>
     <string name="voice_on_device_get_app">Get the app</string>
     <string name="voice_on_device_settings_unavailable">This device has no speech settings screen to open</string>
@@ -1327,9 +1327,9 @@ New dictionary:
     <string name="voice_error_on_device_language">No offline pack for this language. See Voice settings.</string>
     <string name="voice_error_on_device_failed">On-device recognition failed</string>
     <!-- Provider failures that the user can actually do something about -->
-    <string name="ai_error_bad_key">Your API key was rejected. Check it in WisprBoard Settings.</string>
+    <string name="ai_error_bad_key">Your API key was rejected. Check it in TobiBoard Settings.</string>
     <string name="ai_error_out_of_credit">Your provider account is out of credit. Top it up to keep using AI features.</string>
-    <string name="ai_error_model_not_found">That model is no longer available. Pick another one in WisprBoard Settings.</string>
+    <string name="ai_error_model_not_found">That model is no longer available. Pick another one in TobiBoard Settings.</string>
     <!-- On-device model is loading, before any transcription starts. The load cannot be interrupted. -->
     <string name="voice_preparing">Preparing the on-device model. Cancel hides this but cannot stop the load.</string>
     <string name="voice_error_timeout">The on-device model took too long and was given up on</string>

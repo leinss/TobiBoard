@@ -36,7 +36,8 @@ class TextFixManager(
     companion object {
         private const val TAG = "TextFixManager"
         private const val MAX_INPUT_LENGTH = 10_000
-        private const val MAX_OUTPUT_LENGTH = 10_000
+        /** A correction is often a little longer than its input, so this is not the input limit. */
+        private const val MAX_OUTPUT_LENGTH = 2 * MAX_INPUT_LENGTH
         const val SETTINGS_TEXT_FIX = "text_fix"
         const val SETTINGS_LOCAL_MODELS = "local_models"
 
@@ -86,6 +87,22 @@ class TextFixManager(
          */
         @JvmStatic
         fun isNoChange(input: String, proposed: String): Boolean = input.trim() == proposed.trim()
+
+        /**
+         * The reason not to offer [proposed] as the replacement of [input], or null to offer it.
+         * A long reply is refused and not cut: Replace puts the reply in place of the full input,
+         * so a cut reply deletes the end of the user's text (R-02).
+         *
+         * Pure, so it is unit-tested.
+         */
+        @JvmStatic
+        @StringRes
+        internal fun proposalErrorResId(input: String, proposed: String): Int? = when {
+            proposed.isBlank() -> R.string.text_fix_error_empty
+            proposed.length > MAX_OUTPUT_LENGTH -> R.string.ai_error_result_too_long
+            isNoChange(input, proposed) -> R.string.text_fix_no_change_needed
+            else -> null
+        }
 
         /**
          * The state a request starts in. Only the on-device provider has a model to load, so only
@@ -276,18 +293,14 @@ class TextFixManager(
                 // that never returns an error for taking too long. The timeout does not stop it
                 // (see the class comment on LocalLiteRtEngine), it stops the user waiting behind a
                 // label that will never change. withLocalTimeout also cancels the engine.
-                val proposed = sanitize(
+                val proposed = cleanModelOutput(
                     LocalModelRequest.withLocalTimeout(provider == AiProvider.LOCAL, client) {
                         runInterruptible { client.fixText(input) }
                     }
                 )
                 UsageTracker.record(client.lastResponseTokens)
-                if (proposed.isBlank()) {
-                    finish(token, error = context.getString(R.string.text_fix_error_empty))
-                    return@launch
-                }
-                if (isNoChange(input, proposed)) {
-                    finish(token, error = context.getString(R.string.text_fix_no_change_needed))
+                proposalErrorResId(input, proposed)?.let {
+                    finish(token, error = context.getString(it))
                     return@launch
                 }
                 finish(token, original = input, result = proposed)
@@ -394,6 +407,4 @@ class TextFixManager(
         else context.getString(gap.messageResId, *formatArgs)
         callbacks.onOpenSettings(gap.settingsDestination, reason)
     }
-
-    private fun sanitize(raw: String): String = sanitizeModelOutput(raw, MAX_OUTPUT_LENGTH)
 }

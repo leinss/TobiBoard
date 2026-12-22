@@ -3,6 +3,7 @@ package helium314.keyboard.latin.voice
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -41,6 +42,28 @@ class OpenRouterParsingTest {
         val body = """{"usage":{"total_tokens":42},"choices":[{"message":{"content":"Hello there"}}]}"""
         assertEquals("Hello there", client.parseContent(body))
         assertEquals(42, client.lastResponseTokens)
+    }
+
+    private fun answer(finishReason: String) =
+        """{"choices":[{"finish_reason":"$finishReason","message":{"content":"Hello th"}}]}"""
+
+    @Test
+    fun anAnswerThatStoppedEarlyDoesNotReplaceTheText() {
+        val cut = assertThrows(OpenRouterException::class.java) { client.parseContent(answer("length"), replacesText = true) }
+        assertEquals(OpenRouterClient.STATUS_ANSWER_CUT, cut.statusCode)
+        val filtered = assertThrows(OpenRouterException::class.java) { client.parseContent(answer("content_filter"), replacesText = true) }
+        assertEquals(OpenRouterClient.STATUS_CONTENT_FILTER, filtered.statusCode)
+    }
+
+    @Test
+    fun aCompleteAnswerReplacesTheText() {
+        assertEquals("Hello th", client.parseContent(answer("stop"), replacesText = true))
+    }
+
+    @Test
+    fun aDictationThatStoppedEarlyIsKept() {
+        // It is inserted and replaces nothing, so a part of the transcript is better than none.
+        assertEquals("Hello th", client.parseContent(answer("length")))
     }
 
     @Test

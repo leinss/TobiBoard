@@ -102,6 +102,36 @@ internal fun applySpacing(text: String, ctx: VoiceInputManager.SpacingContext?):
     return prefix + text + suffix
 }
 
+/**
+ * What the user can do about a provider status, or null for a status with no text of its own.
+ *
+ * 403 is not a bad key: OpenRouter sends it when moderation refuses the content. Only 429 is a rate
+ * limit; 503 means that the provider is down.
+ */
+@StringRes
+internal fun actionableErrorResId(statusCode: Int): Int? = when (statusCode) {
+    400 -> R.string.ai_error_rejected_request
+    401 -> R.string.ai_error_bad_key
+    402 -> R.string.ai_error_out_of_credit
+    403 -> R.string.ai_error_refused_content
+    404 -> R.string.ai_error_model_not_found
+    408 -> R.string.ai_error_timeout
+    413 -> R.string.ai_error_too_large
+    429 -> R.string.voice_error_rate_limited
+    in 500..599 -> R.string.ai_error_provider_down
+    OpenRouterClient.STATUS_ANSWER_CUT -> R.string.ai_error_answer_cut
+    OpenRouterClient.STATUS_CONTENT_FILTER -> R.string.ai_error_content_filter
+    OpenRouterClient.STATUS_NO_ZDR_ROUTE -> R.string.ai_error_no_private_provider
+    else -> null
+}
+
+/**
+ * True for the OpenRouter 404 "No endpoints found matching your data policy": the model is there,
+ * but no provider of it meets the privacy settings of the account.
+ */
+private fun isDataPolicyRefusal(e: OpenRouterException): Boolean =
+    e.statusCode == 404 && e.errorBody.contains("data policy", ignoreCase = true)
+
 private val SENSITIVE_USER_FACING_PATTERNS: List<Pair<Regex, String>> = listOf(
     Regex("(?i)Bearer\\s+\\S+") to "Bearer ***",
     Regex("(?i)(\"?api[_-]?key\"?\\s*[:=]\\s*\"?)[^\"\\s,}]+") to "$1***",
@@ -109,14 +139,15 @@ private val SENSITIVE_USER_FACING_PATTERNS: List<Pair<Regex, String>> = listOf(
 
 /**
  * Resolves a user-facing error message from a transcription/text-fix exception. A
- * [LocalModelLoadException] maps to the re-download hint; an [OpenRouterException] surfaces its
- * message after scrubbing tokens; everything else falls back to [fallbackResId] so unrelated
- * stack traces never leak.
+ * [LocalModelLoadException] maps to the re-download hint; an [OpenRouterException] maps to
+ * [actionableErrorResId], or surfaces its message after scrubbing tokens when its status has no
+ * text; everything else falls back to [fallbackResId] so unrelated stack traces never leak.
  */
 internal fun safeUserFacingError(context: Context, e: Throwable, @StringRes fallbackResId: Int): String {
     if (e is LocalModelLoadException) return context.getString(R.string.text_fix_error_local_load_failed)
     if (e is OpenRouterException) {
-        if (e.statusCode == 429 || e.statusCode == 503) return context.getString(R.string.voice_error_rate_limited)
+        if (isDataPolicyRefusal(e)) return context.getString(R.string.ai_error_no_private_provider)
+        actionableErrorResId(e.statusCode)?.let { return context.getString(it) }
         val raw = e.message?.takeIf { it.isNotBlank() }
         if (raw != null) {
             return SENSITIVE_USER_FACING_PATTERNS.fold(raw) { acc, (regex, replacement) ->
