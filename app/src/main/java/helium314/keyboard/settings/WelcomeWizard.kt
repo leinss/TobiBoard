@@ -627,6 +627,7 @@ private fun AiProviderSetupStep(
             },
             singleLine = true,
             isPassword = true,
+            checkTextValid = { SecretStore.isValidApiKey(it.trim()) },
         )
     }
     if (showProviderDialog) {

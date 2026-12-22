@@ -46,6 +46,7 @@ import helium314.keyboard.latin.voice.SecretStore
 import helium314.keyboard.latin.voice.apiKeyPrefKey
 import helium314.keyboard.latin.voice.defaultApiKey
 import helium314.keyboard.latin.voice.isValidCustomModelSlug
+import helium314.keyboard.latin.voice.openHttpConnection
 import helium314.keyboard.latin.voice.resetUnsupportedModels
 import helium314.keyboard.latin.voice.UsageTracker
 import helium314.keyboard.latin.voice.local.ModelStorage
@@ -165,7 +166,7 @@ internal fun buildVoiceScreenItems(
     if (voiceInputEnabled && cloud && autoPolishEnabled && polishModel == "custom") Settings.PREF_VOICE_POLISH_MODEL_CUSTOM else null,
     // Shared playback / capture options apply to both flows.
     if (voiceInputEnabled) R.string.voice_shared_category else null,
-    // Language hint only feeds cloud STT — Parakeet v3-int8 auto-detects en/de/es/fr.
+    // Language hint only feeds cloud STT — Parakeet v3-int8 detects the language itself.
     if (voiceInputEnabled && cloud) Settings.PREF_VOICE_LANGUAGE_HINT else null,
     if (voiceInputEnabled) Settings.PREF_VOICE_SPACE_HEURISTIC else null,
     if (voiceInputEnabled) Settings.PREF_VOICE_COPY_TO_CLIPBOARD else null,
@@ -525,6 +526,7 @@ private fun VoiceApiKeyPreference(setting: Setting, provider: AiProvider) {
             title = { Text(setting.title) },
             singleLine = true,
             isPassword = true,
+            checkTextValid = { SecretStore.isValidApiKey(it.trim()) },
         )
     }
 }
@@ -794,38 +796,56 @@ private fun VoiceTestKeyPreference(setting: Setting) {
     )
 }
 
-private fun probeApiKey(provider: AiProvider, apiKey: String, model: String, useZdr: Boolean): ApiKeyProbeOutcome {
-    if (provider == AiProvider.PAYPERQ) return probePayPerQApiKey(apiKey, model)
-    val keyConn = (java.net.URL(OpenRouterClient.KEY_ENDPOINT).openConnection() as HttpURLConnection).apply {
-        requestMethod = "GET"
-        setRequestProperty("Authorization", "Bearer $apiKey")
-        OpenRouterClient.applyOpenRouterAttributionHeaders(this)
-        connectTimeout = OpenRouterClient.DEFAULT_CONNECT_TIMEOUT_MS
-        readTimeout = 10_000
-    }
+/**
+ * The connection is opened and filled in inside the `try` of each probe: the HTTP stack checks the
+ * header values, and nothing catches an exception that leaves a probe.
+ */
+private fun probeConnection(
+    open: (String) -> HttpURLConnection,
+    url: String,
+    apiKey: String,
+    provider: AiProvider = AiProvider.OPENROUTER,
+): HttpURLConnection = open(url).apply {
+    requestMethod = "GET"
+    setRequestProperty("Authorization", "Bearer $apiKey")
+    if (provider == AiProvider.OPENROUTER) OpenRouterClient.applyOpenRouterAttributionHeaders(this)
+    connectTimeout = OpenRouterClient.DEFAULT_CONNECT_TIMEOUT_MS
+    readTimeout = 10_000
+}
+
+internal fun probeApiKey(
+    provider: AiProvider,
+    apiKey: String,
+    model: String,
+    useZdr: Boolean,
+    open: (String) -> HttpURLConnection = ::openHttpConnection,
+): ApiKeyProbeOutcome {
+    if (provider == AiProvider.PAYPERQ) return probePayPerQApiKey(apiKey, model, open)
+    var conn: HttpURLConnection? = null
     return try {
+        conn = probeConnection(open, OpenRouterClient.KEY_ENDPOINT, apiKey)
         // A 404 on the key endpoint is not a bad model id, so map it like any other odd status.
-        val code = keyConn.responseCode
-        if (code == 200) probeModel(apiKey, model, useZdr)
+        val code = conn.responseCode
+        if (code == 200) probeModel(apiKey, model, useZdr, open)
         else ApiKeyProbe.forStatus(code)?.takeUnless { it == ApiKeyProbeOutcome.INVALID_MODEL }
             ?: ApiKeyProbeOutcome.PROVIDER_ERROR
     } catch (e: Exception) {
-        Log.w(PROBE_TAG, "API key probe failed", e)
+        logProbeFailure("API key probe failed", e)
         ApiKeyProbe.forException(e)
     } finally {
-        keyConn.disconnect()
+        conn?.disconnect()
     }
 }
 
-private fun probePayPerQApiKey(apiKey: String, model: String): ApiKeyProbeOutcome {
+private fun probePayPerQApiKey(
+    apiKey: String,
+    model: String,
+    open: (String) -> HttpURLConnection,
+): ApiKeyProbeOutcome {
     if (model.isBlank()) return ApiKeyProbeOutcome.INVALID_MODEL
-    val conn = (java.net.URL(OpenRouterClient.PAYPERQ_AUDIO_MODELS_ENDPOINT).openConnection() as HttpURLConnection).apply {
-        requestMethod = "GET"
-        setRequestProperty("Authorization", "Bearer $apiKey")
-        connectTimeout = OpenRouterClient.DEFAULT_CONNECT_TIMEOUT_MS
-        readTimeout = 10_000
-    }
+    var conn: HttpURLConnection? = null
     return try {
+        conn = probeConnection(open, OpenRouterClient.PAYPERQ_AUDIO_MODELS_ENDPOINT, apiKey, AiProvider.PAYPERQ)
         // This is the model-listing endpoint, so a 404 here is a routing problem, not a bad model
         // id; only the per-model endpoint below can tell those apart.
         val code = conn.responseCode
@@ -833,57 +853,56 @@ private fun probePayPerQApiKey(apiKey: String, model: String): ApiKeyProbeOutcom
         else ApiKeyProbe.forStatus(code)?.takeUnless { it == ApiKeyProbeOutcome.INVALID_MODEL }
             ?: ApiKeyProbeOutcome.PROVIDER_ERROR
     } catch (e: Exception) {
-        Log.w(PROBE_TAG, "PayPerQ API key probe failed", e)
+        logProbeFailure("PayPerQ API key probe failed", e)
         ApiKeyProbe.forException(e)
     } finally {
-        conn.disconnect()
+        conn?.disconnect()
     }
 }
 
-private fun probeModel(apiKey: String, model: String, useZdr: Boolean): ApiKeyProbeOutcome {
+private fun probeModel(
+    apiKey: String,
+    model: String,
+    useZdr: Boolean,
+    open: (String) -> HttpURLConnection,
+): ApiKeyProbeOutcome {
     val parts = model.trim().split("/", limit = 2)
     if (parts.size != 2 || parts.any { it.isBlank() }) {
         return ApiKeyProbeOutcome.INVALID_MODEL
     }
     val author = URLEncoder.encode(parts[0], StandardCharsets.UTF_8.name())
     val slug = URLEncoder.encode(parts[1], StandardCharsets.UTF_8.name())
-    val conn = (java.net.URL(OpenRouterClient.modelEndpointUrl(author, slug)).openConnection() as HttpURLConnection).apply {
-        requestMethod = "GET"
-        setRequestProperty("Authorization", "Bearer $apiKey")
-        OpenRouterClient.applyOpenRouterAttributionHeaders(this)
-        connectTimeout = OpenRouterClient.DEFAULT_CONNECT_TIMEOUT_MS
-        readTimeout = 10_000
-    }
+    var conn: HttpURLConnection? = null
     return try {
+        conn = probeConnection(open, OpenRouterClient.modelEndpointUrl(author, slug), apiKey)
         val outcome = ApiKeyProbe.forStatus(conn.responseCode)
         when {
             outcome != null -> outcome
-            useZdr -> ApiKeyProbe.withZdr(probeZdrModelSupport(apiKey, model))
+            useZdr -> ApiKeyProbe.withZdr(probeZdrModelSupport(apiKey, model, open))
             else -> ApiKeyProbeOutcome.OK
         }
     } catch (e: Exception) {
-        Log.w(PROBE_TAG, "Model probe failed", e)
+        logProbeFailure("Model probe failed", e)
         ApiKeyProbe.forException(e)
     } finally {
-        conn.disconnect()
+        conn?.disconnect()
     }
 }
 
-private fun probeZdrModelSupport(apiKey: String, model: String): ZdrSupport {
+private fun probeZdrModelSupport(
+    apiKey: String,
+    model: String,
+    open: (String) -> HttpURLConnection,
+): ZdrSupport {
     // The catalog is the authoritative source for known slugs — its `zdr` flags are verified
     // against OpenRouter's ZDR endpoint list, and they're what the request path actually keys
     // off when deciding to send `provider.zdr: true`. Hitting `/endpoints/zdr` here used to
     // false-negative for every `~author/...-latest` alias because OpenRouter returns canonical
     // model IDs without the leading tilde, so the exact-string match never landed.
     if (ModelCatalog.openRouterSupportsZdr(model)) return ZdrSupport.SUPPORTED
-    val conn = (java.net.URL(OpenRouterClient.ZDR_ENDPOINT).openConnection() as HttpURLConnection).apply {
-        requestMethod = "GET"
-        setRequestProperty("Authorization", "Bearer $apiKey")
-        OpenRouterClient.applyOpenRouterAttributionHeaders(this)
-        connectTimeout = OpenRouterClient.DEFAULT_CONNECT_TIMEOUT_MS
-        readTimeout = 10_000
-    }
+    var conn: HttpURLConnection? = null
     return try {
+        conn = probeConnection(open, OpenRouterClient.ZDR_ENDPOINT, apiKey)
         // Fail closed. Every branch below used to answer "supported", so a user with zero data
         // retention switched on was told the guarantee held whenever the check itself had failed.
         if (conn.responseCode != 200) return ZdrSupport.UNKNOWN
@@ -898,12 +917,18 @@ private fun probeZdrModelSupport(apiKey: String, model: String): ZdrSupport {
         }
         ZdrSupport.UNSUPPORTED
     } catch (e: Exception) {
-        Log.w(PROBE_TAG, "ZDR endpoint probe failed", e)
+        logProbeFailure("ZDR endpoint probe failed", e)
         ZdrSupport.UNKNOWN
     } finally {
-        conn.disconnect()
+        conn?.disconnect()
     }
 }
+
+/**
+ * Only the class of [e]: the HTTP stack quotes the full `Authorization` value in some of its
+ * messages, and this log can be exported from the About screen.
+ */
+private fun logProbeFailure(what: String, e: Exception) = Log.w(PROBE_TAG, "$what: ${e.javaClass.name}")
 
 private fun readProbeResponseCapped(input: java.io.InputStream): String {
     val out = java.io.ByteArrayOutputStream()

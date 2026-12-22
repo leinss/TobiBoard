@@ -36,6 +36,7 @@ import helium314.keyboard.latin.R
 import helium314.keyboard.latin.settings.Defaults
 import helium314.keyboard.latin.settings.Settings
 import helium314.keyboard.latin.utils.prefs
+import helium314.keyboard.latin.voice.SecretStore
 import helium314.keyboard.latin.voice.local.DownloadState
 import helium314.keyboard.latin.voice.local.HfAuth
 import helium314.keyboard.latin.voice.local.LocalLiteRtEngine
@@ -241,7 +242,7 @@ private fun HfTokenDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(value) }, enabled = value.isNotBlank()) {
+            TextButton(onClick = { onSave(value) }, enabled = SecretStore.isValidApiKey(value.trim())) {
                 Text(stringResource(R.string.local_model_hf_token_save))
             }
         },
