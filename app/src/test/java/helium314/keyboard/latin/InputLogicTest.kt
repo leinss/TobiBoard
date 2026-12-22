@@ -211,15 +211,17 @@ class InputLogicTest {
         // The cursor touches a word, so the start of input also asks for the suggestions of that word.
         setText("hello")
         startDictation()
-        val strip = Mockito.mock(SuggestionStripView::class.java)
-        LatinIME::class.java.getDeclaredField("mSuggestionStripView").apply { isAccessible = true }.set(latinIME, strip)
         val drawn = mutableListOf<String>()
-        Mockito.doAnswer { drawn += "suggestions" }.`when`(strip).setSuggestions(Mockito.any(), Mockito.anyBoolean())
-        Mockito.doAnswer { drawn += "overlay" }.`when`(strip).showRecordingOverlay()
+        val strip = Mockito.mock(SuggestionStripView::class.java) { call ->
+            if (call.method.name == "setSuggestions" || call.method.name == "showRecordingOverlay") drawn += call.method.name
+            Mockito.RETURNS_DEFAULTS.answer(call)
+        }
+        LatinIME::class.java.getDeclaredField("mSuggestionStripView").apply { isAccessible = true }.set(latinIME, strip)
 
         rotate()
 
-        assertEquals("overlay", drawn.lastOrNull())
+        assertTrue("setSuggestions" in drawn, "$drawn")
+        assertEquals("showRecordingOverlay", drawn.last())
     }
 
     @Test fun exhaustedResetRetriesUngateInputInsteadOfHidingTheKeyboard() {
