@@ -90,6 +90,11 @@ fun endsWithWordCodepoint(text: String, spacingAndPunctuations: SpacingAndPunctu
 // todo: simplify... maybe compare with original code?
 // todo: this breaks at e.g. э́, but should not
 fun getTouchedWordRange(before: CharSequence, after: CharSequence, script: String, spacingAndPunctuations: SpacingAndPunctuations): TextRange {
+    // An e-mail address is one word. With URL detection the code below finds it.
+    if (spacingAndPunctuations.mCurrentLanguageHasSpaces && !spacingAndPunctuations.isSometimesWordConnector('@'.code)) {
+        getTouchedEmailAddress(before, after, script)?.let { return it }
+    }
+
     // Going backward, find the first breaking point (separator)
     var startIndexInBefore = before.length
     var endIndexInAfter = -1 // todo: clarify why might we want to set it when checking before
@@ -171,6 +176,21 @@ fun getTouchedWordRange(before: CharSequence, after: CharSequence, script: Strin
     )
 }
 
+private fun getTouchedEmailAddress(before: CharSequence, after: CharSequence, script: String): TextRange? {
+    val text = before.toString() + after
+    val address = findEmailAddress(text, before.length) ?: return null
+    var end = address.last + 1
+    while (text[end - 1] == '.' || text[end - 1] == '-') --end
+    if (end < before.length) return null // the cursor is after the "." that ends the sentence
+    if ((address.first..<end).any { text[it].isLetter() && !ScriptUtils.isLetterPartOfScript(text[it].code, script) }) return null
+    val hasUrlSpans = SpannableStringUtils.hasUrlSpans(before, address.first.coerceAtMost(before.length), before.length)
+        || SpannableStringUtils.hasUrlSpans(after, 0, (end - before.length).coerceAtLeast(0))
+    return TextRange(
+        SpannableStringUtils.concatWithNonParagraphSuggestionSpansOnly(before, after),
+        address.first, end, before.length, hasUrlSpans
+    )
+}
+
 /**
  * Returns the whitespace-delimited token straddling the cursor, with any leading/trailing word
  * separators trimmed off. Unlike [getTouchedWordRange], interior separators such as "@", "." and
@@ -205,6 +225,52 @@ fun getWhitespaceDelimitedTokenAtCursor(
     while (s < e && spacingAndPunctuations.isWordSeparator(token[s].code)) ++s
     while (e > s && spacingAndPunctuations.isWordSeparator(token[e - 1].code)) --e
     return token.substring(s, e)
+}
+
+/**
+ * Returns the range of the e-mail address in [text] that the position [cursor] touches, or null.
+ * An address starts with the "@" after a name: "mail@" is one, "hallo.wie" and the mention "@name"
+ * are none. A single "." at the end belongs to the range, because the domain may go on after it.
+ */
+fun findEmailAddress(text: CharSequence, cursor: Int): IntRange? {
+    for (at in intArrayOf(text.lastIndexOf('@', cursor - 1), text.indexOf('@', cursor))) {
+        if (at == -1) continue
+        var start = at
+        while (start > 0 && if (text[start - 1] == '.') text[start] != '.' && start != at else isPartOfAddressName(text[start - 1]))
+            --start
+        while (start < at && !text[start].isLetterOrDigit()) ++start
+        var end = at + 1
+        while (end < text.length
+            && (text[end].isLetterOrDigit() || text[end] == '-' || (text[end] == '.' && text[end - 1].isLetterOrDigit())))
+            ++end
+        if (start < at && cursor in start..end) return start..<end
+    }
+    return null
+}
+
+/** whether [char] can stand in the name of an e-mail address, which is the part before the "@" */
+fun isPartOfAddressName(char: Char) = char.isLetterOrDigit() || char in "._%+-'"
+
+/** the length of the e-mail address at the end of [text], 0 if there is none, see [findEmailAddress] */
+fun lengthOfEmailAddressAtEnd(text: CharSequence): Int {
+    val address = findEmailAddress(text, text.length) ?: return 0
+    return if (address.last == text.lastIndex) text.length - address.first else 0
+}
+
+/** whether [word] is an e-mail address or the start of one from "mail@" on */
+fun looksLikeEmailAddress(word: CharSequence) = word.isNotEmpty() && lengthOfEmailAddressAtEnd(word) == word.length
+
+/**
+ * The form of [typedWord] that belongs into the dictionary. The "." that ends a sentence is a part of
+ * the typed word after an e-mail address, because the domain could go on after it.
+ */
+fun wordForDictionary(typedWord: String) = if (looksLikeEmailAddress(typedWord)) typedWord.trimEnd('.') else typedWord
+
+/** whether [word] is an e-mail address with a full domain, "mail@example" has none */
+fun isFullEmailAddress(word: String): Boolean {
+    if (!looksLikeEmailAddress(word)) return false
+    val topLevelDomain = word.substringAfterLast('@').substringAfterLast('.', "")
+    return topLevelDomain.length > 1 && topLevelDomain.all { it.isLetter() }
 }
 
 // actually this should not be in STRING Utils, but only used for getTouchedWordRange

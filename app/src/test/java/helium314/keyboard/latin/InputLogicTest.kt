@@ -16,6 +16,7 @@ import helium314.keyboard.keyboard.KeyboardSwitcher
 import helium314.keyboard.keyboard.MainKeyboardView
 import helium314.keyboard.keyboard.internal.keyboard_parser.floris.KeyCode
 import helium314.keyboard.latin.ShadowFacilitator2.Companion.lastAddedWord
+import helium314.keyboard.latin.ShadowFacilitator2.Companion.unlearnedWords
 import helium314.keyboard.latin.SuggestedWords.SuggestedWordInfo
 import helium314.keyboard.latin.common.Constants
 import helium314.keyboard.latin.common.LocaleUtils.constructLocale
@@ -439,14 +440,225 @@ class InputLogicTest {
         latinIME.prefs().edit { putBoolean(Settings.PREF_AUTOSPACE_AFTER_PUNCTUATION, true) }
         chainInput("mail@example.com")
         assertEquals("mail@example.com", text)
-        assertEquals("mail@example", lastAddedWord) // todo: do we want this? not really nice, but don't want to be too aggressive with URL detection disabled
-        assertEquals("com", composingText) // todo: maybe this should still see the whole address as a single word? or don't be too aggressive?
+        assertEquals("", lastAddedWord)
+        assertEquals("mail@example.com", composingText)
         setText("")
         lastAddedWord = ""
         latinIME.prefs().edit { putBoolean(Settings.PREF_URL_DETECTION, true) }
         chainInput("mail@example.com")
         assertEquals("", lastAddedWord)
         assertEquals("mail@example.com", composingText)
+    }
+
+    // --- an e-mail address is one word from "mail@" on, with URL detection off ---
+
+    @Test fun anAddressIsOneWordFromTheAtSignOn() {
+        chainInput("mail@")
+        assertEquals("mail@", composingText)
+        chainInput("example.")
+        assertEquals("mail@example.", composingText)
+        chainInput("co.uk")
+        assertEquals("mail@example.co.uk", composingText)
+        assertEquals("", lastAddedWord)
+        input(' ')
+        assertEquals("mail@example.co.uk ", text)
+        assertEquals("mail@example.co.uk", lastAddedWord)
+    }
+
+    @Test fun wordsWithAPeriodAndNoAtSignAreSplitAsBefore() {
+        chainInput("hallo.wie gehts")
+        assertEquals("gehts", composingText)
+        assertEquals("wie", lastAddedWord)
+        setText("")
+        chainInput("bla.com")
+        assertEquals("com", composingText)
+        assertEquals("bla", lastAddedWord)
+    }
+
+    @Test fun aMentionStaysAWordAfterTheAtSign() {
+        chainInput("hi @tobias")
+        assertEquals("tobias", composingText)
+        input('.')
+        assertEquals("", composingText)
+        assertEquals("tobias", lastAddedWord)
+    }
+
+    @Test fun theWordsBeforeTheAtSignBelongToTheAddress() {
+        chainInput("an max.muster")
+        assertEquals("muster", composingText)
+        input('@')
+        assertEquals("max.muster@", composingText)
+        assertEquals(listOf("max"), unlearnedWords)
+        lastAddedWord = ""
+        chainInput("example.com")
+        assertEquals("an max.muster@example.com", text)
+        assertEquals("max.muster@example.com", composingText)
+        assertEquals("", lastAddedWord)
+
+        for (address in listOf("max_muster@example.com", "max+tag@example.com", "a.b-c.d@example.com", "123@example.com", "2max.m@example.com")) {
+            setText("")
+            chainInput(address)
+            assertEquals(address, composingText)
+            assertEquals(address, text)
+        }
+    }
+
+    @Test fun anAddressInAnEmailFieldIsOneWord() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        chainInput("max.muster@example.com")
+        assertEquals("max.muster@example.com", composingText)
+        assertEquals("", lastAddedWord)
+    }
+
+    @Test fun autocorrectionsBeforeTheAtSignAreTakenBack() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        chainInput("an max")
+        getAutocorrectedWithSeparatorAfter("Max", "max", '.')
+        chainInput("peter")
+        getAutocorrectedWithSeparatorAfter("Peter", "peter", '.')
+        chainInput("muster")
+        assertEquals("an Max.Peter.muster", text)
+        input('@'.code, changesTextBefore = true)
+        assertEquals("an max.peter.muster@", text)
+        assertEquals("max.peter.muster@", composingText)
+        assertEquals(listOf("Peter", "Max"), unlearnedWords)
+
+        // The correction is gone for good: a backspace must not revert it a second time.
+        repeat("max.peter.muster@".length + 2) { functionalKeyPress(KeyCode.DELETE) }
+        assertEquals("a", text)
+    }
+
+    @Test fun aWordThatChangedAfterItsAutocorrectionIsTakenAsItIs() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        chainInput("max")
+        getAutocorrectedWithSeparatorAfter("Max", "max", '.')
+        // the same text at another place, typed by somebody else
+        setText("Max.")
+        chainInput("muster@")
+        assertEquals("Max.muster@", text)
+        assertEquals("Max.muster@", composingText)
+    }
+
+    @Test fun anAutocorrectionWithoutAnAtSignCanStillBeReverted() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        chainInput("hullo")
+        getAutocorrectedWithSeparatorAfter("hello", "hullo", '.')
+        assertEquals("hello.", text)
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("hullo.", text)
+    }
+
+    @Test fun aPartOfAnAddressIsNotLearned() {
+        for (part in listOf("mail@", "mail@example", "max.muster@example", "mail@example.c", "3@2.50")) {
+            setText("")
+            lastAddedWord = ""
+            chainInput("$part ")
+            assertEquals("$part ", text)
+            assertEquals("", lastAddedWord.filter { it == '@' }, part)
+            assertTrue(lastAddedWord in listOf("", "max"), "$part: $lastAddedWord")
+        }
+    }
+
+    @Test fun theEndOfASentenceIsNoPartOfTheLearnedAddress() {
+        chainInput("mail@example.com. ")
+        assertEquals("mail@example.com. ", text)
+        assertEquals("mail@example.com", lastAddedWord)
+        setText("")
+        lastAddedWord = ""
+        chainInput("mail@example.com, ")
+        assertEquals("mail@example.com", lastAddedWord)
+        setText("")
+        chainInput("mail@example..") // no domain has two periods in a row
+        assertEquals("mail@example..", text)
+        assertEquals("", composingText)
+    }
+
+    @Test fun comingBackToAnAddressSelectsAllOfIt() {
+        chainInput("max.muster@example.com ")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("max.muster@example.com", composingText)
+
+        val before = "an "
+        val address = "max.muster@example.com"
+        setText("$before$address, hallo.wie")
+        for (i in 1..address.length) {
+            setCursorPosition(before.length + i)
+            assertEquals(address, composingText, "cursor after $i characters")
+        }
+        setCursorPosition("$before$address, hallo.w".length)
+        assertEquals("wie", composingText)
+
+        setText("an 123@example.com")
+        setCursorPosition(5)
+        assertEquals("123@example.com", composingText)
+    }
+
+    @Test fun typingGoesOnWithAnAddressThatIsNotComposed() {
+        for (start in listOf("mail@", "mail@example.", "max.muster@example.")) {
+            setText("an $start")
+            assertEquals("", composingText.filter { it == '.' })
+            input('c')
+            assertEquals("an ${start}c", text)
+            assertEquals("${start}c", composingText)
+        }
+    }
+
+    @Test fun withoutTheAtSignTheWordsAreSplitAgain() {
+        chainInput("max.muster@")
+        lastAddedWord = ""
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("max.muster", text)
+        assertEquals("muster", composingText)
+        input(' ')
+        assertEquals("max.muster ", text)
+        assertEquals("muster", lastAddedWord)
+
+        setText("")
+        chainInput("max_@")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("max_", text)
+        chainInput("a")
+        assertEquals("max_a", text)
+
+        setText("")
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        chainInput("max.muster@")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("max.muster", composingText) // this field takes the whole text as one word anyway
+    }
+
+    @Test fun aKeyWithMoreThanOneCharacterGoesOnWithTheAddress() {
+        chainInput("mail@example")
+        input(".com")
+        assertEquals("mail@example.com", text)
+        assertEquals("mail@example.com", composingText)
+        assertEquals("", lastAddedWord)
+        setText("")
+        chainInput("max.muster")
+        input("@example.com")
+        assertEquals("max.muster@example.com", text)
+        assertEquals("max.muster@example.com", composingText)
+        setText("")
+        chainInput("bla")
+        input(".com")
+        assertEquals("com", composingText)
+        assertEquals("bla", lastAddedWord)
+    }
+
+    @Test fun theTypedAddressIsNotInsertedTwice() {
+        chainInput("an max.muster@example.com")
+        pickSuggestion("max.muster@example.com")
+        assertEquals("an max.muster@example.com", text)
+        input('u')
+        assertEquals("an max.muster@example.com u", text) // the space after a picked word stays
+    }
+
+    @Test fun noCapitalLetterInsideAnAddress() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+        chainInput("max.muster@example.")
+        assertEquals(0, inputLogic.getCurrentAutoCapsState(settingsValues))
+        chainInput("com")
+        assertEquals(0, inputLogic.getCurrentAutoCapsState(settingsValues))
     }
 
     @Test fun urlDetectionThings() {
@@ -915,6 +1127,7 @@ class InputLogicTest {
         batchEdit = 0
         currentInputType = InputType.TYPE_CLASS_TEXT
         lastAddedWord = ""
+        unlearnedWords.clear()
         failingTextReads = 0
 
         // reset settings
@@ -927,7 +1140,7 @@ class InputLogicTest {
 
     private fun input(char: Char) = input(char.code)
 
-    private fun input(codePoint: Int) {
+    private fun input(codePoint: Int, changesTextBefore: Boolean = false) {
         require(codePoint > 0) { "not a codePoint: $codePoint" }
         val oldBefore = textBeforeCursor
         val oldAfter = textAfterCursor
@@ -941,6 +1154,7 @@ class InputLogicTest {
         if (!latinIME.prefs().getString(Settings.PREF_SELECTED_SUBTYPE, "")!!.contains("CombiningRules") // check fails if combiner merges symbols
             && !(codePoint == Constants.CODE_SPACE && oldBefore.lastOrNull() == ' ') // check fails when 2 spaces are converted into a period
             && !latinIME.mInputLogic.mSuggestedWords.mWillAutoCorrect // autocorrect obviously creates inconsistencies
+            && !changesTextBefore
             ) {
             if (phantomSpaceToInsert.isEmpty())
                 assertEquals(oldBefore + insert, textBeforeCursor)
@@ -1083,12 +1297,15 @@ class InputLogicTest {
     }
 
     // only works when autocorrect is on, separator after word is required
-    private fun getAutocorrectedWithSpaceAfter(suggestion: String, typedWord: String?) {
+    private fun getAutocorrectedWithSpaceAfter(suggestion: String, typedWord: String?) =
+        getAutocorrectedWithSeparatorAfter(suggestion, typedWord, ' ')
+
+    private fun getAutocorrectedWithSeparatorAfter(suggestion: String, typedWord: String?, separator: Char) {
         val info = SuggestedWordInfo(suggestion, "", 0, 0, null, 0, 0)
         val typedInfo = SuggestedWordInfo(typedWord, "", 0, 0, null, 0, 0)
         val sw = SuggestedWords(ArrayList(listOf(typedInfo, info)), null, typedInfo, false, true, false, 0, 0)
         latinIME.mInputLogic.setSuggestedWords(sw) // this prepares for autocorrect
-        input(' ')
+        input(separator.code, changesTextBefore = true)
         checkConnectionConsistency()
     }
 
@@ -1397,7 +1614,12 @@ class ShadowFacilitator2 {
                          blockPotentiallyOffensive: Boolean) {
         lastAddedWord = suggestion
     }
+    @Implementation
+    fun unlearnFromUserHistory(word: String, ngramContext: NgramContext, timeStampInSeconds: Long, eventType: Int) {
+        unlearnedWords += word
+    }
     companion object {
         var lastAddedWord = ""
+        val unlearnedWords = mutableListOf<String>()
     }
 }

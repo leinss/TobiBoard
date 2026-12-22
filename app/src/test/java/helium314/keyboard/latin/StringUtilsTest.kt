@@ -7,15 +7,18 @@ import helium314.keyboard.latin.common.StringUtils
 import helium314.keyboard.latin.common.codePointAt
 import helium314.keyboard.latin.common.codePointBefore
 import helium314.keyboard.latin.common.endsWithWordCodepoint
+import helium314.keyboard.latin.common.findEmailAddress
 import helium314.keyboard.latin.common.getFullEmojiAtEnd
 import helium314.keyboard.latin.common.getTouchedWordRange
 import helium314.keyboard.latin.common.getWhitespaceDelimitedTokenAtCursor
 import helium314.keyboard.latin.common.isEmoji
+import helium314.keyboard.latin.common.isFullEmailAddress
 import helium314.keyboard.latin.common.isSingleGrapheme
 import helium314.keyboard.latin.common.moveStepsToCharCount
 import helium314.keyboard.latin.common.nonWordCodePointAndNoSpaceBeforeCursor
 import helium314.keyboard.latin.common.splitOnWhitespace
 import helium314.keyboard.latin.common.stripTrailingSeparatorsAndConnectors
+import helium314.keyboard.latin.common.wordForDictionary
 import helium314.keyboard.latin.inputlogic.InputLogic
 import helium314.keyboard.latin.settings.SpacingAndPunctuations
 import helium314.keyboard.latin.utils.ScriptUtils
@@ -96,11 +99,18 @@ class StringUtilsTest {
         checkTextRange("(hi", ")", sp, script, 1, 3)
         checkTextRange("", "word", sp, script, 0, 4)
 
-        checkTextRange("mail: blorb@", "florb.com or", sp, script, 12, 17)
+        // an e-mail address is one word, also without URL detection
+        checkTextRange("mail: blorb@", "florb.com or", sp, script, 6, 21)
         checkTextRange("mail: blorb@", "florb.com or", spUrl, script, 6, 21)
-        checkTextRange("mail: blor", "b@florb.com or", sp, script, 6, 11)
+        checkTextRange("mail: blor", "b@florb.com or", sp, script, 6, 21)
         checkTextRange("mail: blor", "b@florb.com or", spUrl, script, 6, 21)
-        checkTextRange("mail: blorb@f", "lorb.com or", sp, script, 12, 17)
+        checkTextRange("mail: blorb@f", "lorb.com or", sp, script, 6, 21)
+        checkTextRange("mail: blorb@florb.com", ". Or", sp, script, 6, 21)
+        checkTextRange("mail: blorb@florb.", " Or", sp, script, 18, 18)
+        checkTextRange("(blor", "b@florb.com)", sp, script, 1, 16)
+        checkTextRange("hi @tob", "ias.b", sp, script, 4, 10)
+        checkTextRange("mail: blor", "b@florb.com or", sp, ScriptUtils.SCRIPT_CYRILLIC, 10, 10)
+        "${"a".repeat(60)}.b".let { checkTextRange("$it@florb", ".com or", sp, script, 0, it.length + 10) }
         checkTextRange("mail: blorb@f", "lorb.com or", spUrl, script, 6, 21)
 
         checkTextRange("http://exam", "ple.com", sp, script, 7, 14)
@@ -120,6 +130,35 @@ class StringUtilsTest {
         checkTextRange("@@@", "@@@", spUrl, script, 0, 6)
         checkTextRange("a...", "", spUrl, script, 0, 4)
         checkTextRange("@@@", "", spUrl, script, 0, 3)
+    }
+
+    @Test fun `find an e-mail address`() {
+        fun find(text: String, cursor: Int = text.length) = findEmailAddress(text, cursor)?.let { text.substring(it) }
+        assertEquals("mail@", find("mail@"))
+        assertEquals("mail@example", find("an mail@example"))
+        assertEquals("max.muster@example.co.uk", find("an max.muster@example.co.uk"))
+        assertEquals("mail@example.", find("mail@example."))
+        assertEquals("mail@example.com", find("(mail@example.com)", 5))
+        assertEquals("mail@example.com", find("siehe...mail@example.com"))
+        assertEquals("mail@example.com", find("a@b.de,mail@example.com"))
+        assertEquals("a@b.de", find("a@b.de,mail@example.com", 3))
+        assertEquals("max-m.o'neil+x@example.com", find("max-m.o'neil+x@example.com"))
+        assertEquals("münchen@example.de", find("*münchen@example.de"))
+        for (text in listOf("", "@", "@name", "hi @name", "hallo.wie", "bla.com", "max.@", "mail @example", "mail@example.com ", "🙂@name", "a@b/c"))
+            assertEquals(null, find(text), text)
+        assertEquals(null, find("mail@example.com und", 18))
+    }
+
+    @Test fun `full e-mail address`() {
+        for (word in listOf("mail@example.com", "a.b@c-d.co.uk")) assert(isFullEmailAddress(word))
+        for (word in listOf("mail@", "mail@example", "max.muster@example", "mail@example.", "mail@example.c", "3@2.50", "example.com", "@example.com", ""))
+            assert(!isFullEmailAddress(word)) { word }
+    }
+
+    @Test fun `the end of a sentence does not go into the dictionary with an address`() {
+        assertEquals("mail@example.com", wordForDictionary("mail@example.com."))
+        assertEquals("mail@example.com", wordForDictionary("mail@example.com"))
+        assertEquals("usw.", wordForDictionary("usw."))
     }
 
     @Test fun singleGrapheme() {

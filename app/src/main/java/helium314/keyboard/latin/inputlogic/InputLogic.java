@@ -120,6 +120,8 @@ public final class InputLogic {
     }
 
     public LastComposedWord mLastComposedWord = LastComposedWord.NOT_A_COMPOSED_WORD;
+    // The words since the last space. An "@" can show that they are the first part of an e-mail address.
+    private final ArrayList<LastComposedWord> mWordsSinceSpace = new ArrayList<>();
     // This has package visibility so it can be accessed from InputLogicHandler.
     /* package */ final WordComposer mWordComposer;
     public final RichInputConnection mConnection;
@@ -261,7 +263,12 @@ public final class InputLogic {
                 SystemClock.uptimeMillis(), mSpaceState,
                 getActualCapsMode(settingsValues, keyboardShiftMode));
         mConnection.beginBatchEdit();
-        if (mWordComposer.isComposingWord()) {
+        final String text = performSpecificTldProcessingOnTextInput(rawText);
+        // a key like ".com" after "mail@example"
+        final boolean isInAddress = composeAddressBeforeCursor(text, mSpaceState, settingsValues);
+        if (isInAddress) {
+            setComposingWord(mWordComposer.getTypedWord() + text);
+        } else if (mWordComposer.isComposingWord()) {
             if (mWordComposer.isCursorFrontOrMiddleOfComposingWord()) {
                 // stop composing, otherwise the text will end up at the end of the current word
                 mConnection.finishComposingText();
@@ -275,13 +282,16 @@ public final class InputLogic {
             resetComposingState(true /* alsoResetLastComposedWord */);
         }
         handler.postUpdateSuggestionStrip(SuggestedWords.INPUT_STYLE_TYPING);
-        final String text = performSpecificTldProcessingOnTextInput(rawText);
         // A dictation already starts with the space it needs; a phantom space here doubled it (R-04).
         if (SpaceState.PHANTOM == mSpaceState
                 && !(text.length() > 0 && Character.isWhitespace(text.codePointAt(0)))) {
             insertAutomaticSpaceIfOptionsAndTextAllow(settingsValues);
         }
-        mConnection.commitText(text, 1);
+        if (isInAddress) {
+            setComposingTextInternal(getTextWithUnderline(mWordComposer.getTypedWord()), 1);
+        } else {
+            mConnection.commitText(text, 1);
+        }
         StatsUtils.onWordCommitUserTyped(mEnteredText, mWordComposer.isBatchMode());
         mConnection.endBatchEdit();
         // Space state must be updated before calling updateShiftState
@@ -722,9 +732,9 @@ public final class InputLogic {
 
     /**
      * Adds the currently selected text (if any) or else the whole whitespace-delimited token at the
-     * cursor to the personal dictionary. A full email or URL can be added directly: its "." and "@"
-     * are word separators, so it never appears as a single word/suggestion — which is exactly why
-     * the suggestion-strip long-press "+" can't reach it. The token capture keeps those interior
+     * cursor to the personal dictionary. A full URL can be added directly: its "." is a word
+     * separator, so without URL detection it never appears as a single word in the suggestion strip,
+     * and the long-press "+" there cannot reach it. The token capture keeps those interior
      * separators (see {@link RichInputConnection#getWhitespaceDelimitedTokenAtCursor}) so the user
      * need not select the token first. Reuses the same {@link LatinIME#addToDictionary} path as that
      * "+", and gives explicit toast feedback because, unlike the "+", this key does not visibly
@@ -1022,6 +1032,10 @@ public final class InputLogic {
             }
         }
 
+        // the "." after "mail@example" is a part of the address and no separator, also without URL detection
+        final boolean isInAddress = composeAddressBeforeCursor(StringUtils.newSingleCodePointString(codePoint),
+                inputTransaction.getSpaceState(), sv);
+
         // don't treat separators as for handling URLs and similar
         //  otherwise it would work too, but whenever a separator is entered, the word is not selected
         //  until the next character is entered, and the word is added to history
@@ -1029,6 +1043,7 @@ public final class InputLogic {
         if (Character.getType(codePoint) == Character.OTHER_SYMBOL
                 || (Character.getType(codePoint) == Character.UNASSIGNED && StringUtils.mightBeEmoji(codePoint)) // outdated java doesn't detect some emojis
                 || (sv.isWordSeparator(codePoint)
+                    && !isInAddress
                     && (Character.isWhitespace(codePoint) // whitespace is always a separator
                         || !textBeforeCursorMayBeUrlOrSimilar(sv, false) // if text before is not URL or similar, it's a separator
                         || (codePoint == '/' && mWordComposer.lastChar() == '/') // break composing at 2 consecutive slashes
@@ -1052,6 +1067,63 @@ public final class InputLogic {
             }
             handleNonSeparatorEvent(event, sv, inputTransaction);
         }
+    }
+
+    /**
+     * If {@code continuation} goes on with an e-mail address before the cursor, makes that whole
+     * address the composing word, so that the suggestion strip shows it and can add it to the
+     * dictionary. "mail@" is the first point at which the text is an address, and the words before a
+     * "." in it are committed by then. An auto-correction of these words is taken back, and they are
+     * removed from the words that go into the user history.
+     *
+     * @return whether the composing word is the start of an address that {@code continuation} goes on with
+     */
+    private boolean composeAddressBeforeCursor(final String continuation, final int spaceState, final SettingsValues sv) {
+        if (SpaceState.PHANTOM == spaceState || !sv.needsToLookupSuggestions()
+                || !sv.mSpacingAndPunctuations.mCurrentLanguageHasSpaces
+                || mWordComposer.isCursorFrontOrMiddleOfComposingWord())
+            return false;
+        final int length = mConnection.getLengthOfAddressBeforeCursor(continuation);
+        if (length == 0) return false;
+        final int composingLength = mWordComposer.getTypedWord().length();
+        if (length <= composingLength) return true;
+
+        final int cursor = mConnection.getExpectedSelectionStart();
+        if (cursor < length || mConnection.hasSelection() || mConnection.hasSlowInputConnection()
+                || mConnection.isCursorFollowedByWordCharacter(sv.mSpacingAndPunctuations))
+            return false;
+        final CharSequence addressInEditor = mConnection.getTextBeforeCursor(length, 0);
+        if (addressInEditor == null || addressInEditor.length() != length) return false;
+        final String address = takeBackCommittedWords(addressInEditor.toString(), composingLength, sv);
+        mConnection.setComposingRegion(cursor - length, cursor);
+        setComposingWord(address);
+        // The committed words are a part of the composing word now, there is no commit to revert.
+        mLastComposedWord = LastComposedWord.NOT_A_COMPOSED_WORD;
+        mWordsSinceSpace.clear();
+        return true;
+    }
+
+    /**
+     * Returns {@code text} with the words that were committed since the last space as the user typed
+     * them, and unlearns them. The last {@code composingLength} characters are not committed yet.
+     */
+    private String takeBackCommittedWords(final String text, final int composingLength, final SettingsValues sv) {
+        int end = text.length() - composingLength;
+        String typed = text.substring(end);
+        for (int i = mWordsSinceSpace.size() - 1; i >= 0; --i) {
+            final LastComposedWord word = mWordsSinceSpace.get(i);
+            final String committed = word.mCommittedWord + word.mSeparatorString;
+            if (!text.startsWith(committed, end - committed.length())) break; // changed since then
+            unlearnWord(word.mCommittedWord.toString(), sv, Constants.EVENT_BACKSPACE);
+            typed = word.mTypedWord + word.mSeparatorString + typed;
+            end -= committed.length();
+        }
+        return text.substring(0, end) + typed;
+    }
+
+    private void setComposingWord(final String word) {
+        final int[] codePoints = StringUtils.toCodePointArray(word);
+        mWordComposer.setComposingWord(codePoints, mLatinIME.getCoordinatesForCurrentKeyboard(codePoints));
     }
 
     /**
@@ -1335,6 +1407,7 @@ public final class InputLogic {
             // When we exit this if-clause, mWordComposer.isComposingWord() will return false.
         }
         if (mWordComposer.isComposingWord()) {
+            boolean wasAddress = false;
             if (mWordComposer.isBatchMode()) {
                 final String rejectedSuggestion = mWordComposer.getTypedWord();
                 mWordComposer.reset();
@@ -1345,11 +1418,18 @@ public final class InputLogic {
                 }
                 StatsUtils.onBackspaceWordDelete(rejectedSuggestion.length());
             } else {
+                wasAddress = StringUtilsKt.looksLikeEmailAddress(mWordComposer.getTypedWord());
                 mWordComposer.applyProcessedEvent(event);
                 StatsUtils.onBackspacePressed(1);
             }
             if (mWordComposer.isComposingWord()) {
                 setComposingTextInternal(getTextWithUnderline(mWordComposer.getTypedWord()), 1);
+                if (wasAddress && !isOneWord(mWordComposer.getTypedWord(), inputTransaction.getSettingsValues())) {
+                    // The "@" is gone, so "max.muster" is two words again.
+                    resetEntireInputState(mConnection.getExpectedSelectionStart(),
+                            mConnection.getExpectedSelectionEnd(), false /* clearSuggestionStrip */);
+                    restartSuggestionsOnWordTouchedByCursor(inputTransaction.getSettingsValues(), currentKeyboardScript);
+                }
             } else {
                 mConnection.commitText("", 1);
             }
@@ -1505,6 +1585,13 @@ public final class InputLogic {
                 restartSuggestionsOnWordTouchedByCursor(inputTransaction.getSettingsValues(), currentKeyboardScript);
             }
         }
+    }
+
+    /** whether typing leaves {@code word} in one composing word */
+    private boolean isOneWord(final String word, final SettingsValues sv) {
+        return word.codePoints().noneMatch(sv.mSpacingAndPunctuations::isWordSeparator)
+                || StringUtilsKt.looksLikeEmailAddress(word)
+                || textBeforeCursorMayBeUrlOrSimilar(sv, false);
     }
 
     String getWordAtCursor(final SettingsValues settingsValues, final String currentKeyboardScript) {
@@ -1744,6 +1831,8 @@ public final class InputLogic {
             return;
         boolean wasAutoCapitalized = mWordComposer.wasAutoCapitalized() && !mWordComposer.isMostlyCaps();
         String word = StringUtilsKt.stripTrailingSeparatorsAndConnectors(suggestion, settingsValues.mSpacingAndPunctuations);
+        // do not learn a part of an address like "mail@example"
+        if (StringUtilsKt.looksLikeEmailAddress(word) && !StringUtilsKt.isFullEmailAddress(word)) return;
         if (settingsValues.mIncognitoModeEnabled) {
             // don't add to history, but still adjust confidences
             // otherwise incognito input fields can be very annoying when the wrong language is active
@@ -1959,7 +2048,8 @@ public final class InputLogic {
         // edits to a linkified text through batch commands would ruin the URL spans, and unless
         // we take very complicated steps to preserve the whole link, we can't do things right so
         // we just do not resume because it's safer.
-        if (!isResumableWord(settingsValues, range.mWord.toString())) {
+        if (!isResumableWord(settingsValues, range.mWord.toString())
+                && !StringUtilsKt.looksLikeEmailAddress(range.mWord)) { // an address can start with a digit
             mSuggestionStripViewAccessor.setNeutralSuggestionStrip();
             // "unselect" the previous text
             mConnection.finishComposingText();
@@ -1994,8 +2084,7 @@ public final class InputLogic {
                 }
             }
         }
-        final int[] codePoints = StringUtils.toCodePointArray(typedWordString);
-        mWordComposer.setComposingWord(codePoints, mLatinIME.getCoordinatesForCurrentKeyboard(codePoints));
+        setComposingWord(typedWordString);
         mWordComposer.setCursorPositionWithinWord(typedWordString.codePointCount(0, numberOfCharsInWordBeforeCursor));
         mConnection.setComposingRegion(expectedCursorPosition - numberOfCharsInWordBeforeCursor,
                 expectedCursorPosition + range.getNumberOfCharsInWordAfterCursor());
@@ -2290,6 +2379,7 @@ public final class InputLogic {
         mWordComposer.reset();
         if (alsoResetLastComposedWord) {
             mLastComposedWord = LastComposedWord.NOT_A_COMPOSED_WORD;
+            mWordsSinceSpace.clear();
         }
     }
 
@@ -2597,6 +2687,10 @@ public final class InputLogic {
         // LastComposedWord#didCommitTypedWord by string equality of the remembered
         // strings.
         mLastComposedWord = mWordComposer.commitWord(commitType, chosenWord, separatorString, ngramContext);
+        if (!separatorString.isEmpty() && !StringUtilsKt.isPartOfAddressName(separatorString.charAt(0)))
+            mWordsSinceSpace.clear();
+        else
+            mWordsSinceSpace.add(mLastComposedWord);
         if (DebugFlags.DEBUG_ENABLED) {
             long runTimeMillis = System.currentTimeMillis() - startTimeMillis;
             Log.d(TAG, "commitChosenWord() : " + runTimeMillis + " ms to run "

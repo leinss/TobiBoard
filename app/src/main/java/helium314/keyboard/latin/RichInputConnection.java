@@ -64,6 +64,8 @@ public final class RichInputConnection implements PrivateCommandPerformer {
     private static final boolean DEBUG_BATCH_NESTING = false;
     private static final int NUM_CHARS_TO_GET_BEFORE_CURSOR = 40;
     private static final int NUM_CHARS_TO_GET_AFTER_CURSOR = 40;
+    // The longest e-mail address of RFC 5321. A shorter read cut a long address into a fragment.
+    private static final int MAX_EMAIL_ADDRESS_LENGTH = 254;
     private static final int INVALID_CURSOR_POSITION = -1;
 
     /**
@@ -1012,12 +1014,12 @@ public final class RichInputConnection implements PrivateCommandPerformer {
         CharSequence before = getTextBeforeCursorAndDetectLaggyConnection(
                 OPERATION_GET_WORD_RANGE_AT_CURSOR,
                 SLOW_INPUT_CONNECTION_ON_PARTIAL_RELOAD_MS,
-                NUM_CHARS_TO_GET_BEFORE_CURSOR,
+                MAX_EMAIL_ADDRESS_LENGTH,
                 InputConnection.GET_TEXT_WITH_STYLES);
         final CharSequence after = getTextAfterCursorAndDetectLaggyConnection(
                 OPERATION_GET_WORD_RANGE_AT_CURSOR,
                 SLOW_INPUT_CONNECTION_ON_PARTIAL_RELOAD_MS,
-                NUM_CHARS_TO_GET_AFTER_CURSOR,
+                MAX_EMAIL_ADDRESS_LENGTH,
                 InputConnection.GET_TEXT_WITH_STYLES);
         if (before == null || after == null) {
             return null;
@@ -1039,12 +1041,12 @@ public final class RichInputConnection implements PrivateCommandPerformer {
         final CharSequence before = getTextBeforeCursorAndDetectLaggyConnection(
                 OPERATION_GET_WORD_RANGE_AT_CURSOR,
                 SLOW_INPUT_CONNECTION_ON_PARTIAL_RELOAD_MS,
-                NUM_CHARS_TO_GET_BEFORE_CURSOR,
+                MAX_EMAIL_ADDRESS_LENGTH,
                 InputConnection.GET_TEXT_WITH_STYLES);
         final CharSequence after = getTextAfterCursorAndDetectLaggyConnection(
                 OPERATION_GET_WORD_RANGE_AT_CURSOR,
                 SLOW_INPUT_CONNECTION_ON_PARTIAL_RELOAD_MS,
-                NUM_CHARS_TO_GET_AFTER_CURSOR,
+                MAX_EMAIL_ADDRESS_LENGTH,
                 InputConnection.GET_TEXT_WITH_STYLES);
         if (before == null || after == null) {
             return "";
@@ -1212,6 +1214,20 @@ public final class RichInputConnection implements PrivateCommandPerformer {
 
     public boolean hasLetterBeforeLastSpaceBeforeCursor() {
         return StringUtilsKt.hasLetterBeforeLastSpaceBeforeCursor(mCommittedTextBeforeComposingText);
+    }
+
+    /**
+     * If the text before the cursor and {@code continuation} form an e-mail address or the start of
+     * one, returns how many characters of it are before the cursor. Otherwise returns 0. Reads the
+     * cached text only.
+     */
+    public int getLengthOfAddressBeforeCursor(final CharSequence continuation) {
+        final StringBuilder text = new StringBuilder();
+        synchronized (mCacheLock) {
+            text.append(buildTailFromCache(mCommittedTextBeforeComposingText, mComposingText, MAX_EMAIL_ADDRESS_LENGTH));
+        }
+        text.append(continuation);
+        return Math.max(0, StringUtilsKt.lengthOfEmailAddressAtEnd(text) - continuation.length());
     }
 
     public boolean wordBeforeCursorMayBeEmail() {
