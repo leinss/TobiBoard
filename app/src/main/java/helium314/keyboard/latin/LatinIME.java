@@ -1478,6 +1478,9 @@ public class LatinIME extends InputMethodService implements
             // (the connection-not-ready buffer is per-session) so they can never replay into this
             // one. Must run before the resetCaches success branch below calls onInputConnectionReady.
             discardPendingEarlyInputs();
+            // A restart on another field does not call onFinishInputView, so without this the
+            // microphone stays open and records for a field the user has left (R-18).
+            cancelVoiceRecordingIfCapturing();
         }
 
         StatsUtils.onStartInputView(editorInfo.inputType,

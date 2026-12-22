@@ -27,6 +27,7 @@ import helium314.keyboard.latin.utils.ScriptUtils
 import helium314.keyboard.latin.utils.SubtypeSettings
 import helium314.keyboard.latin.utils.getTimestampFormatter
 import helium314.keyboard.latin.utils.prefs
+import helium314.keyboard.latin.voice.VoiceInputManager
 import kotlinx.coroutines.Dispatchers
 import org.junit.runner.RunWith
 import org.mockito.Mockito
@@ -143,6 +144,21 @@ class InputLogicTest {
         handleMessages()
         assertEquals("", getText())
         assertEquals(0, pendingBufferSize)
+    }
+
+    @Test fun aRestartOnAnotherFieldTypeStopsTheRecording() {
+        reset()
+        val voice = Mockito.mock(VoiceInputManager::class.java)
+        Mockito.`when`(voice.getState()).thenReturn(VoiceInputManager.State.RECORDING)
+        LatinIME::class.java.getDeclaredField("mVoiceInputManager").apply { isAccessible = true }.set(latinIME, voice)
+
+        restartInput()
+        Mockito.verify(voice, Mockito.never()).cancelForLifecycle() // the same field again
+
+        // One view that hosts more than one field restarts the input without finishing it first.
+        currentInputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        restartInput()
+        Mockito.verify(voice).cancelForLifecycle()
     }
 
     @Test fun exhaustedResetRetriesUngateInputInsteadOfHidingTheKeyboard() {
@@ -960,6 +976,15 @@ class InputLogicTest {
         latinIME.mHandler.onStartInputView(ei, false)
         handleMessages() // this is important so the composing span is set correctly
         checkConnectionConsistency()
+    }
+
+    // the app restarts the input of the view that already has the focus
+    private fun restartInput() {
+        val ei = EditorInfo()
+        ei.inputType = currentInputType
+        latinIME.mHandler.onStartInput(ei, true)
+        latinIME.mHandler.onStartInputView(ei, true)
+        handleMessages()
     }
 
     // like selecting a suggestion from strip
