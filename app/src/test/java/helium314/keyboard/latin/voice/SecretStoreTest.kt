@@ -87,6 +87,41 @@ class SecretStoreTest {
     }
 
     @Test
+    fun aStoredKeyThatNoHeaderAcceptsReadsAsTheDefault() {
+        // Older versions saved any text. The HTTP stack rejects such a value and quotes it.
+        secure.edit().putString(prefKey, "not-a-real-key-\u00e4").commit()
+        assertEquals("fallback", SecretStore.readApiKey(secure, plain, prefKey, "fallback"))
+    }
+
+    @Test
+    fun aStoredKeyIsTrimmedOnRead() {
+        secure.edit().putString(prefKey, "not-a-real-key-secret\n").commit()
+        assertEquals("not-a-real-key-secret", SecretStore.readApiKey(secure, plain, prefKey, ""))
+    }
+
+    @Test
+    fun aRemovedKeyStaysEmptyAndDoesNotReadAsTheDefault() {
+        SecretStore.writeApiKey(secure, plain, prefKey, "")
+        assertEquals("", SecretStore.readApiKey(secure, plain, prefKey, "fallback"))
+    }
+
+    @Test
+    fun aLegacyKeyThatNoHeaderAcceptsIsScrubbedFromPlaintextAndNotUsed() {
+        plain.edit().putString(prefKey, "not-a-real-key-\u00e4").commit()
+        assertEquals("fallback", SecretStore.readApiKey(secure, plain, prefKey, "fallback"))
+        assertNull(plain.getString(prefKey, null), "the plaintext original must be scrubbed")
+    }
+
+    @Test
+    fun aKeyThatNoHeaderAcceptsIsNotStoredAndNotQuoted() {
+        val e = assertFailsWith<IllegalArgumentException> {
+            SecretStore.writeApiKey(secure, plain, prefKey, "not-a-real-key-\u00e4")
+        }
+        assertEquals("Invalid API key", e.message)
+        assertNull(secure.getString(prefKey, null))
+    }
+
+    @Test
     fun withoutSecureStorageTheReadIgnoresThePlaintextValueEntirely() {
         // Falling back to the readable copy would silently undo the migration: the key would work
         // again, and stay on disk in the clear, with nothing telling the user.

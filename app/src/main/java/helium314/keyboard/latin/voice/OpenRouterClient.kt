@@ -36,6 +36,8 @@ class OpenRouterClient(
     private val transcriptionLanguage: String? = null,
     private val connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
     private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
+    /** Test seam: the endpoints are fixed https URLs, so a test hands in a fake connection. */
+    private val openConnection: (url: String) -> HttpURLConnection = ::openHttpConnection,
 ) : SttEngine, TextFixEngine {
     @Volatile private var activeConnection: HttpURLConnection? = null
 
@@ -152,6 +154,9 @@ class OpenRouterClient(
      * for the terminal error message ("$label failed [after retries]").
      */
     private inline fun <T> withRetries(label: String, request: () -> T): T {
+        // The HTTP stack quotes a header value it rejects in its exception text, so a key that
+        // cannot go into a header fails here. SecretStore already filters the stored keys.
+        if (!SecretStore.isValidApiKey(apiKey)) throw OpenRouterException("Invalid API key")
         var lastError: Exception? = null
         var nextDelayOverrideMs: Long = -1L
         val enforceZdr = useZeroDataRetention
@@ -209,7 +214,7 @@ class OpenRouterClient(
             putProviderPreferences(this, enforceZdr)
         }.toString().toByteArray(Charsets.UTF_8)
 
-        val connection = (URL(chatEndpoint()).openConnection() as HttpURLConnection).apply {
+        val connection = openConnection(chatEndpoint()).apply {
             requestMethod = "POST"
             setRequestProperty("Authorization", "Bearer $apiKey")
             setRequestProperty("Content-Type", "application/json")
@@ -316,7 +321,7 @@ class OpenRouterClient(
 
     private fun performRequest(audioFile: File, enforceZdr: Boolean): String {
         val (prefix, suffix) = buildRequestEnvelope(enforceZdr)
-        val connection = (URL(chatEndpoint()).openConnection() as HttpURLConnection).apply {
+        val connection = openConnection(chatEndpoint()).apply {
             requestMethod = "POST"
             setRequestProperty("Authorization", "Bearer $apiKey")
             setRequestProperty("Content-Type", "application/json")
@@ -394,7 +399,7 @@ class OpenRouterClient(
 
     private fun performOpenRouterSttTranscription(audioFile: File, enforceZdr: Boolean): String {
         val (prefix, suffix) = buildOpenRouterSttEnvelope(enforceZdr)
-        val connection = (URL(OPENROUTER_TRANSCRIPTION_ENDPOINT).openConnection() as HttpURLConnection).apply {
+        val connection = openConnection(OPENROUTER_TRANSCRIPTION_ENDPOINT).apply {
             requestMethod = "POST"
             setRequestProperty("Authorization", "Bearer $apiKey")
             setRequestProperty("Content-Type", "application/json")
@@ -431,7 +436,7 @@ class OpenRouterClient(
 
     private fun performPayPerQTranscription(audioFile: File): String {
         val boundary = "TobiBoard-${UUID.randomUUID()}"
-        val connection = (URL(PAYPERQ_TRANSCRIPTION_ENDPOINT).openConnection() as HttpURLConnection).apply {
+        val connection = openConnection(PAYPERQ_TRANSCRIPTION_ENDPOINT).apply {
             requestMethod = "POST"
             setRequestProperty("Authorization", "Bearer $apiKey")
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
@@ -618,9 +623,11 @@ class OpenRouterClient(
     @VisibleForTesting
     internal fun sanitizeForLog(body: String): String {
         // Guard against the remote echoing our Authorization header or any api key field back to us.
-        // Patterns are ordered from most-specific to least so each substitution leaves subsequent
-        // ones with cleaner input to match against.
-        var sanitized = body
+        // Our own key goes first and by value: a provider can echo it with no label around it, and
+        // the patterns only know labelled keys and the `sk-` prefix. After it, the patterns are
+        // ordered from most-specific to least so each substitution leaves subsequent ones with
+        // cleaner input to match against.
+        var sanitized = if (apiKey.isBlank()) body else body.replace(apiKey, "***")
         for ((regex, replacement) in SENSITIVE_LOG_PATTERNS) {
             sanitized = sanitized.replace(regex, replacement)
         }
@@ -655,7 +662,7 @@ class OpenRouterClient(
      * otherwise the delay in milliseconds clamped to `[0, MAX_RETRY_AFTER_MS]`.
      */
     @VisibleForTesting
-    internal fun parseRetryAfterMs(header: String?): Long {
+    internal fun parseRetryAfterMs(header: String?, nowMs: Long = System.currentTimeMillis()): Long {
         val raw = header?.trim().orEmpty()
         if (raw.isEmpty()) return -1L
         raw.toLongOrNull()?.let { seconds ->
@@ -665,7 +672,7 @@ class OpenRouterClient(
         }
         return try {
             val epochMs = (HTTP_DATE_FORMAT.get() ?: return -1L).parse(raw)?.time ?: return -1L
-            val deltaMs = epochMs - System.currentTimeMillis()
+            val deltaMs = epochMs - nowMs
             deltaMs.coerceIn(0L, MAX_RETRY_AFTER_MS)
         } catch (_: Exception) {
             -1L
@@ -681,6 +688,8 @@ class OpenRouterClient(
             lowerBody.contains("no endpoint")
     }
 }
+
+internal fun openHttpConnection(url: String): HttpURLConnection = URL(url).openConnection() as HttpURLConnection
 
 class OpenRouterException(
     message: String,

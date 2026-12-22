@@ -79,9 +79,9 @@ object Log {
      * Debug builds: the message and the stack trace. Release builds: the message and only the
      * class of [e]. An exception message can hold user data or a key (R-01).
      */
-    private fun withDetail(message: String, e: Throwable?): String = when {
+    internal fun withDetail(message: String, e: Throwable?, debug: Boolean = BuildConfig.DEBUG): String = when {
         e == null -> message
-        BuildConfig.DEBUG -> "$message\n${e.stackTraceToString()}"
+        debug -> "$message\n${e.stackTraceToString()}"
         else -> "$message: ${e.javaClass.name}"
     }
 

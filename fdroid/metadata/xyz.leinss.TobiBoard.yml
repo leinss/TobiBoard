@@ -1,0 +1,23 @@
+# App metadata for the self-hosted repo. `fdroid update` reads metadata/*.yml from the fdroid/
+# folder, and `--create-metadata` writes a blank file only for an app that has none.
+# docs/fdroid/xyz.leinss.TobiBoard.yml is the separate build recipe for F-Droid main. Keep the
+# AntiFeatures of the two files the same.
+
+Categories:
+  - System
+License: GPL-3.0-only
+AuthorName: leinss
+SourceCode: https://github.com/leinss/TobiBoard
+IssueTracker: https://github.com/leinss/TobiBoard/issues
+Changelog: https://github.com/leinss/TobiBoard/releases
+
+Name: TobiBoard
+
+AntiFeatures:
+  NonFreeNet:
+    en-US: The optional AI voice-to-text and text-fix features can send audio or text to a cloud provider the user picks (OpenRouter or PayPerQ), with the user's own API key. Both features are off by default and use on-device models unless the user picks a cloud provider. Typing works offline.
+  NonFreeDep:
+    en-US: On-device text fix uses Google's MediaPipe LLM runtime (com.google.mediapipe:tasks-genai), and on-device voice-to-text uses the sherpa-onnx runtime. Both are bundled as prebuilt native libraries, not built from source.
+
+# The value `--create-metadata` writes: clients always offer the newest APK in the repo.
+CurrentVersionCode: 2147483647

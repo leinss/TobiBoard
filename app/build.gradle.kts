@@ -201,7 +201,7 @@ dependencies {
             "\n[TobiBoard] Native library missing: ${sherpaOnnxAar.relativeTo(rootProject.projectDir)}\n" +
             "            This AAR is not vendored in the repo. Fetch it before building:\n" +
             "                make fetch-native-libs\n" +
-            "            (or run `make build-fast`, which fetches it automatically).\n"
+            "            (or run `make build-debug-fast`, which fetches it automatically).\n"
         )
     }
     implementation(files(sherpaOnnxAar))

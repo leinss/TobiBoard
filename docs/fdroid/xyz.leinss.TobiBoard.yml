@@ -1,7 +1,9 @@
 # F-Droid build recipe for TobiBoard.
 #
-# This file is NOT consumed by this repository. To request inclusion in the
-# F-Droid main repo, submit its contents as a merge request to F-Droid's data repo:
+# This file is NOT consumed by this repository: the self-hosted repo reads
+# fdroid/metadata/xyz.leinss.TobiBoard.yml. Keep the AntiFeatures of the two files
+# the same. To request inclusion in the F-Droid main repo, submit the contents of
+# this file as a merge request to F-Droid's data repo:
 #
 #   https://gitlab.com/fdroid/fdroiddata
 #   ->  metadata/xyz.leinss.TobiBoard.yml   (F-Droid names metadata by applicationId)

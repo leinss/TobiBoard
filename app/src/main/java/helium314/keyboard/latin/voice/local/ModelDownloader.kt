@@ -3,6 +3,7 @@ package helium314.keyboard.latin.voice.local
 
 import android.os.Build
 import helium314.keyboard.latin.utils.Log
+import helium314.keyboard.latin.voice.SecretStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -58,6 +59,12 @@ internal class ModelDownloader(
     ) {
         if (model.files.any { it.sha256 == REQUIRES_HASH_PINNING || it.sha256.length != 64 }) {
             onUpdate(DownloadState.Failed("Model ${model.id} has un-pinned SHA-256; refusing to download."))
+            return
+        }
+        // The HTTP stack quotes a header value it rejects, and the reason of a failed download is
+        // logged and shown to the user.
+        if (authToken != null && !SecretStore.isValidApiKey(authToken)) {
+            onUpdate(DownloadState.Failed("Invalid access token"))
             return
         }
         targetDir.mkdirs()
@@ -228,7 +235,8 @@ internal class ModelDownloader(
             val code = conn.responseCode
             if (code !in REDIRECT_CODES) return conn
             val location = conn.getHeaderField("Location") ?: run {
-                conn.disconnect(); throw IOException("HTTP $code without Location for $current")
+                // After the first hop this is a presigned URL, and its query is the credential.
+                conn.disconnect(); throw IOException("HTTP $code without Location for ${current.substringBefore('?')}")
             }
             conn.disconnect()
             current = URL(URL(current), location).toString()

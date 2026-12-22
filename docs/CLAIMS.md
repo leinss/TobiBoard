@@ -83,7 +83,7 @@ evidence column names the source), **fixed** (was wrong, corrected in this packa
 | 29 | IzzyOnDroid is an available FOSS channel | **fixed** | this was **G-7**, and the same file contradicted itself two blocks later. The header now names the self-hosted repo as the only FOSS channel and points at the submission doc for why. |
 | 30 | Recipe pinned to 6.8.6 / 6806 | **fixed** | this was **G-12**. Now 6.8.16 / 6816, `commit: v6.8.16`, `CurrentVersion`/`CurrentVersionCode` to match. |
 | 31 | IzzyOnDroid doc: APK ~116 MB, latest release v6.8.6, main at 6.8.8 | **fixed** | this was **G-13**. `gh release view` gives 121 662 846 bytes = 121.7 MB for `TobiBoard_6.8.16-release.apk`, published 2026-08-31; main and the tag agree at 6.8.16/6816. The verdict (do not submit) is unchanged and the margin against the 30 MB limit has widened. |
-| 32 | AntiFeatures `NonFreeNet` and `NonFreeDep` | true | MediaPipe `tasks-genai` and the prebuilt sherpa-onnx AAR are both in the APK |
+| 32 | AntiFeatures `NonFreeNet` and `NonFreeDep` | true | MediaPipe `tasks-genai` and the prebuilt sherpa-onnx AAR are both in the APK. The self-hosted index reads them from `fdroid/metadata/xyz.leinss.TobiBoard.yml`; the published index declares them after the next run of `.github/workflows/fdroid-repo.yml` |
 
 ### Announcement drafts (portfolio hub, `launch-runbooks/tobiboard.md`)
 

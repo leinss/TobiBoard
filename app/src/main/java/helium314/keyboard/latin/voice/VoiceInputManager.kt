@@ -419,7 +419,7 @@ class VoiceInputManager(
         if (hasAudio && BuildConfig.DEBUG) {
             Log.i(
                 TAG,
-                "Uploading voice clip: durationMs=${audioRecorder.lastDurationMs}, meanAmplitude=${audioRecorder.lastMeanAmplitude}, truncated=${audioRecorder.lastCaptureTruncated}, bytes=${wavFile!!.length()}"
+                "Voice clip recorded: durationMs=${audioRecorder.lastDurationMs}, meanAmplitude=${audioRecorder.lastMeanAmplitude}, truncated=${audioRecorder.lastCaptureTruncated}, bytes=${wavFile!!.length()}"
             )
         }
         val rejection = rejectionFor(

@@ -50,8 +50,8 @@ internal data class ModelFile(
 
 internal sealed interface SttModelInfo : ModelInfo {
     /**
-     * Sherpa-onnx export of NVIDIA Parakeet TDT 0.6 B v3, INT8-quantised (multilingual:
-     * en/de/es/fr). Four files totalling 670 MB. Hashes come from the HuggingFace LFS
+     * Sherpa-onnx export of NVIDIA Parakeet TDT 0.6 B v3, INT8-quantised (multilingual, no
+     * language setting). Four files totalling 670 MB. Hashes come from the HuggingFace LFS
      * `oid` field; `tokens.txt` is not LFS-tracked, so its SHA-256 was computed by hand
      * (`curl … | shasum -a 256`) and pinned below.
      *
