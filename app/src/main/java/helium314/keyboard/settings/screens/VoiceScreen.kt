@@ -10,12 +10,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.core.content.edit
@@ -496,11 +498,53 @@ private fun VoiceLocalModelPreference(setting: Setting) {
     )
 }
 
+/**
+ * Stores [key], or removes the stored key when [key] is empty. When the encrypted store does not
+ * take it, this shows a toast and returns false. The old key can still be on disk then.
+ */
+internal fun saveApiKey(ctx: Context, provider: AiProvider, key: String): Boolean = try {
+    SecretStore.setApiKey(ctx, provider.apiKeyPrefKey(), key)
+    true
+} catch (e: RuntimeException) {
+    Log.w("VoiceScreen", "could not store the API key: ${e.javaClass.simpleName}")
+    Toast.makeText(ctx, R.string.voice_error_secure_storage_unavailable, Toast.LENGTH_SHORT).show()
+    false
+}
+
+/**
+ * Asks for a new API key. The field starts empty even when a key is stored: nobody needs to see the
+ * old key to replace it. OK stays off for an empty field, so a key is removed only with the button
+ * for it, which calls [onSave] with an empty text.
+ */
+@Composable
+internal fun ApiKeyDialog(
+    title: String,
+    hasStoredKey: Boolean,
+    onDismissRequest: () -> Unit,
+    onSave: (key: String) -> Unit,
+) {
+    TextInputDialog(
+        onDismissRequest = onDismissRequest,
+        onConfirmed = { onSave(it.trim()) },
+        title = { Text(title) },
+        description = if (hasStoredKey) {
+            { Text(stringResource(R.string.voice_api_key_replace_hint)) }
+        } else null,
+        neutralButtonText = if (hasStoredKey) stringResource(R.string.voice_api_key_remove) else null,
+        onNeutral = { onSave("") },
+        singleLine = true,
+        isPassword = true,
+        checkTextValid = { SecretStore.isValidApiKey(it.trim()) },
+    )
+}
+
 @Composable
 private fun VoiceApiKeyPreference(setting: Setting, provider: AiProvider) {
     val ctx = LocalContext.current
     var showDialog by rememberSaveable { mutableStateOf(false) }
-    var stored by remember { mutableStateOf(SecretStore.getApiKey(ctx, provider.apiKeyPrefKey(), provider.defaultApiKey())) }
+    var storedLength by remember {
+        mutableIntStateOf(SecretStore.getApiKey(ctx, provider.apiKeyPrefKey(), provider.defaultApiKey()).length)
+    }
     Preference(
         name = setting.title,
         onClick = {
@@ -510,23 +554,17 @@ private fun VoiceApiKeyPreference(setting: Setting, provider: AiProvider) {
             }
             showDialog = true
         },
-        // Mask the key but reflect its length so the user can spot accidental truncation
-        // ("did I paste the whole thing?") without ever exposing the value itself. Capped to
-        // keep the row layout stable.
-        description = if (stored.isNotEmpty()) "•".repeat(stored.length.coerceIn(8, 24)) else setting.description,
+        // The length shows a cut paste without showing the key.
+        description = if (storedLength > 0) {
+            pluralStringResource(R.plurals.voice_api_key_saved, storedLength, storedLength)
+        } else setting.description,
     )
     if (showDialog) {
-        TextInputDialog(
+        ApiKeyDialog(
+            title = setting.title,
+            hasStoredKey = storedLength > 0,
             onDismissRequest = { showDialog = false },
-            onConfirmed = {
-                SecretStore.setApiKey(ctx, provider.apiKeyPrefKey(), it.trim())
-                stored = it.trim()
-            },
-            initialText = stored,
-            title = { Text(setting.title) },
-            singleLine = true,
-            isPassword = true,
-            checkTextValid = { SecretStore.isValidApiKey(it.trim()) },
+            onSave = { key -> if (saveApiKey(ctx, provider, key)) storedLength = key.length },
         )
     }
 }

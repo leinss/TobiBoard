@@ -87,6 +87,8 @@ import helium314.keyboard.latin.voice.parseExpectedLanguages
 import helium314.keyboard.settings.dialogs.ConfirmationDialog
 import helium314.keyboard.settings.dialogs.ListPickerDialog
 import helium314.keyboard.settings.dialogs.TextInputDialog
+import helium314.keyboard.settings.screens.ApiKeyDialog
+import helium314.keyboard.settings.screens.saveApiKey
 import kotlinx.coroutines.delay
 
 // The numbered row and the two action shapes carry no text of their own that tells them apart:
@@ -606,28 +608,18 @@ private fun AiProviderSetupStep(
     }
 
     if (showApiKeyDialog) {
-        TextInputDialog(
+        ApiKeyDialog(
+            title = stringResource(
+                if (selectedProvider == AiProvider.PAYPERQ) R.string.payperq_api_key else R.string.openrouter_api_key
+            ),
+            hasStoredKey = apiKeySet,
             onDismissRequest = { showApiKeyDialog = false },
-            onConfirmed = {
-                val key = it.trim()
-                SecretStore.setApiKey(ctx, selectedProvider.apiKeyPrefKey(), key)
-                apiKeySet = key.isNotBlank()
-                showApiKeyDialog = false
-                if (key.isNotBlank()) onApiKeyConfigured()
+            onSave = { key ->
+                if (saveApiKey(ctx, selectedProvider, key)) {
+                    apiKeySet = key.isNotEmpty()
+                    if (apiKeySet) onApiKeyConfigured()
+                }
             },
-            initialText = SecretStore.getApiKey(ctx, selectedProvider.apiKeyPrefKey(), selectedProvider.defaultApiKey()),
-            title = {
-                Text(
-                    if (selectedProvider == AiProvider.PAYPERQ) {
-                        stringResource(R.string.payperq_api_key)
-                    } else {
-                        stringResource(R.string.openrouter_api_key)
-                    }
-                )
-            },
-            singleLine = true,
-            isPassword = true,
-            checkTextValid = { SecretStore.isValidApiKey(it.trim()) },
         )
     }
     if (showProviderDialog) {
