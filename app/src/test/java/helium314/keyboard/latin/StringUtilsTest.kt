@@ -8,11 +8,12 @@ import helium314.keyboard.latin.common.codePointAt
 import helium314.keyboard.latin.common.codePointBefore
 import helium314.keyboard.latin.common.endsWithWordCodepoint
 import helium314.keyboard.latin.common.findEmailAddress
+import helium314.keyboard.latin.common.findLink
 import helium314.keyboard.latin.common.getFullEmojiAtEnd
 import helium314.keyboard.latin.common.getTouchedWordRange
 import helium314.keyboard.latin.common.getWhitespaceDelimitedTokenAtCursor
 import helium314.keyboard.latin.common.isEmoji
-import helium314.keyboard.latin.common.isFullEmailAddress
+import helium314.keyboard.latin.common.isFullAddress
 import helium314.keyboard.latin.common.isSingleGrapheme
 import helium314.keyboard.latin.common.moveStepsToCharCount
 import helium314.keyboard.latin.common.nonWordCodePointAndNoSpaceBeforeCursor
@@ -113,14 +114,20 @@ class StringUtilsTest {
         "${"a".repeat(60)}.b".let { checkTextRange("$it@florb", ".com or", sp, script, 0, it.length + 10) }
         checkTextRange("mail: blorb@f", "lorb.com or", spUrl, script, 6, 21)
 
-        checkTextRange("http://exam", "ple.com", sp, script, 7, 14)
+        // a link is one word without URL detection, with it the protocol is no part of the word
+        checkTextRange("http://exam", "ple.com", sp, script, 0, 18)
         checkTextRange("http://exam", "ple.com", spUrl, script, 7, 18)
-        checkTextRange("http://example.", "com", sp, script, 15, 18)
+        checkTextRange("http://example.", "com", sp, script, 0, 18)
         checkTextRange("http://example.", "com", spUrl, script, 7, 18)
-        checkTextRange("htt", "p://example.com", sp, script, 0, 4)
+        checkTextRange("htt", "p://example.com", sp, script, 0, 18)
         checkTextRange("htt", "p://example.com", spUrl, script, 0, 18)
-        checkTextRange("http:/", "/example.com", sp, script, 6, 6)
+        checkTextRange("http:/", "/example.com", sp, script, 0, 18)
         checkTextRange("http:/", "/example.com", spUrl, script, 0, 18)
+
+        checkTextRange("see www.exam", "ple.com/a?b. Or", sp, script, 4, 23)
+        checkTextRange("see www.example.com.", " Or", sp, script, 20, 20)
+        checkTextRange("(www.exam", "ple.com)", sp, script, 1, 16)
+        checkTextRange("exam", "ple.com", sp, script, 0, 7)
 
         checkTextRange("..", ".", spUrl, script, 2, 2)
         checkTextRange("...", "", spUrl, script, 3, 3)
@@ -149,15 +156,31 @@ class StringUtilsTest {
         assertEquals(null, find("mail@example.com und", 18))
     }
 
-    @Test fun `full e-mail address`() {
-        for (word in listOf("mail@example.com", "a.b@c-d.co.uk")) assert(isFullEmailAddress(word))
-        for (word in listOf("mail@", "mail@example", "max.muster@example", "mail@example.", "mail@example.c", "3@2.50", "example.com", "@example.com", ""))
-            assert(!isFullEmailAddress(word)) { word }
+    @Test fun `find a link`() {
+        fun find(text: String, cursor: Int = text.length) = findLink(text, cursor)?.let { text.substring(it) }
+        assertEquals("http://", find("an http://"))
+        assertEquals("https://142.2", find("https://142.2"))
+        assertEquals("www.", find("www."))
+        assertEquals("Www.example.com/a_b?c=d&e=%20#f", find("(Www.example.com/a_b?c=d&e=%20#f)", 9))
+        assertEquals("https://example.com/@name", find("siehe:https://example.com/@name", 20))
+        assertEquals("https://example.com/www.txt", find("https://example.com/www.txt"))
+        assertEquals("www.example.com", find("see www.example.com, or", 4))
+        for (text in listOf("", "www", "http:/", "http", "leinss.xyz", "bla.com/www.txt", "awww.", "xhttp://a", "ftp://a", "mail@www.example.com", "www.a b"))
+            assertEquals(null, find(text), text)
+        assertEquals(null, find("siehe:https://a", 3))
+    }
+
+    @Test fun `full address`() {
+        for (word in listOf("mail@example.com", "a.b@c-d.co.uk", "www.example.com", "https://example.com", "http://www.example.com:80/a.b?c", "Https://leinss.xyz#a"))
+            assert(isFullAddress(word)) { word }
+        for (word in listOf("http://", "www.", "www.example", "https://www.example", "https://example/a.com", "http://142.2", "http://localhost:3000", "mail@", "mail@example", "max.muster@example", "mail@example.", "mail@example.c", "3@2.50", "example.com", "@example.com", ""))
+            assert(!isFullAddress(word)) { word }
     }
 
     @Test fun `the end of a sentence does not go into the dictionary with an address`() {
         assertEquals("mail@example.com", wordForDictionary("mail@example.com."))
         assertEquals("mail@example.com", wordForDictionary("mail@example.com"))
+        assertEquals("www.example.com/a", wordForDictionary("www.example.com/a?"))
         assertEquals("usw.", wordForDictionary("usw."))
     }
 

@@ -433,8 +433,11 @@ class InputLogicTest {
         latinIME.prefs().edit { putBoolean(Settings.PREF_AUTOSPACE_AFTER_PUNCTUATION, true) }
         chainInput("http://example.net")
         assertEquals("http://example.net", text)
-        assertEquals("http", lastAddedWord)
-        assertEquals("example.net", composingText)
+        assertEquals("http://example.net", composingText)
+        setText("")
+        chainInput("www.example.net")
+        assertEquals("www.example.net", text)
+        assertEquals("www.example.net", composingText)
     }
 
     @Test fun noAutospaceForDetectedEmail() {
@@ -659,6 +662,143 @@ class InputLogicTest {
         assertEquals("an max.muster@example.com u", text) // the space after a picked word stays
     }
 
+    // --- a link is one word from "http://", "https://" or "www." on, with URL detection off ---
+
+    @Test fun aLinkIsOneWordFromItsStartOn() {
+        for (start in listOf("http://", "https://", "www.", "Www.")) {
+            setText("")
+            lastAddedWord = ""
+            chainInput("an $start")
+            assertEquals(start, composingText)
+            lastAddedWord = ""
+            chainInput("example.com/a_b?c=1&d=2")
+            assertEquals("${start}example.com/a_b?c=1&d=2", composingText)
+            assertEquals("", lastAddedWord)
+            input(' ')
+            assertEquals("an ${start}example.com/a_b?c=1&d=2 ", text)
+            assertEquals("${start}example.com/a_b?c=1&d=2", lastAddedWord)
+        }
+        assertEquals(listOf("http", "https"), unlearnedWords)
+
+        // more characters than a word in the dictionary can have
+        val long = "https://www.example.com/a/very/long/path/with-many-characters/and/still/more"
+        setText("")
+        chainInput(long)
+        assertEquals(long, text)
+        assertEquals(long, composingText)
+    }
+
+    @Test fun aDomainWithoutTheStartOfALinkIsSplitAsBefore() {
+        chainInput("leinss.xyz")
+        assertEquals("leinss", lastAddedWord)
+        assertEquals("xyz", composingText)
+        setText("")
+        chainInput("gut.Danke")
+        assertEquals("Danke", composingText)
+    }
+
+    @Test fun aLinkWithAnIpAddressIsOneWord() { // https://github.com/HeliBorg/HeliBoard/issues/2082
+        chainInput("http://142.2")
+        assertEquals("http://142.2", composingText)
+        chainInput("51.223.142")
+        assertEquals("http://142.251.223.142", text)
+        assertEquals("http://142.251.223.142", composingText)
+        setText("")
+        latinIME.prefs().edit { putBoolean(Settings.PREF_URL_DETECTION, true) }
+        chainInput("http://142.251.223.142")
+        assertEquals("http://142.251.223.142", text)
+    }
+
+    @Test fun aPartOfALinkIsNotLearned() {
+        for (part in listOf("http://", "https://example", "www.", "www.example", "https://www.example", "http://142.2", "http://localhost:3000/a")) {
+            setText("")
+            chainInput(part)
+            lastAddedWord = ""
+            input(' ')
+            assertEquals("$part ", text)
+            assertEquals("", lastAddedWord, part)
+        }
+        for (end in listOf(". ", "? ", ", ", ") ", "! ", ": ")) {
+            setText("")
+            lastAddedWord = ""
+            chainInput("www.example.com$end")
+            assertEquals("www.example.com$end", text)
+            assertEquals("www.example.com", lastAddedWord)
+        }
+    }
+
+    @Test fun anAutocorrectionBeforeTheSlashesIsTakenBackOnlyIfALinkRemains() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        chainInput("http")
+        getAutocorrectedWithSeparatorAfter("HTTP", "http", ':')
+        assertEquals("HTTP:", text)
+        input('/')
+        input('/'.code, changesTextBefore = true)
+        assertEquals("http://", text)
+        assertEquals("http://", composingText)
+
+        setText("")
+        chainInput("htp")
+        getAutocorrectedWithSeparatorAfter("http", "htp", ':')
+        chainInput("//a")
+        assertEquals("http://a", text)
+        assertEquals("http://a", composingText)
+    }
+
+    @Test fun theWordsBeforeAnAutomaticSpaceAreForgotten() {
+        repeat(3) {
+            glideTypingInput("word")
+            chainInput("next.")
+            chainInput("one")
+        }
+        val words = InputLogic::class.java.getDeclaredField("mWordsSinceSpace").apply { isAccessible = true }.get(inputLogic) as List<*>
+        assertTrue(words.size <= 2, "$text: ${words.size} words")
+    }
+
+    @Test fun comingBackToALinkSelectsAllOfIt() {
+        val link = "https://www.example.com/a-b?c=d"
+        setText("an $link. Next")
+        for (i in 1..link.length) {
+            setCursorPosition(3 + i)
+            // between the ":" and the two "/" the cursor touches no word
+            assertEquals(if (i in 6..7) "" else link, composingText, "cursor after $i characters")
+        }
+        setText("")
+        chainInput("$link ")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals(link, composingText)
+    }
+
+    @Test fun withoutItsStartALinkIsSplitAgain() {
+        chainInput("http://")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("http:/", text)
+        assertEquals("", composingText)
+        input('/')
+        assertEquals("http://", composingText)
+
+        setText("")
+        chainInput("www.e")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("www.", composingText)
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("www", composingText)
+        input(' ')
+        assertEquals("www ", text)
+    }
+
+    @Test fun aKeyWithMoreThanOneCharacterStartsALink() {
+        for (start in listOf("www.", "https://")) {
+            setText("")
+            chainInput("an ")
+            input(start)
+            chainInput("example")
+            input(".com")
+            assertEquals("an ${start}example.com", text)
+            assertEquals("${start}example.com", composingText)
+        }
+    }
+
     // --- a field that asks for no suggestions ---
 
     private val noSuggestionsField = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -858,9 +998,12 @@ class InputLogicTest {
         }
     }
 
-    @Test fun `don't select whole thing as composing word if URL detection disabled`() {
+    @Test fun `select only a link with its start as composing word if URL detection disabled`() {
         setText("http://example.com")
         setCursorPosition(13) // between l and e
+        assertEquals("http://example.com", composingText)
+        setText("bla.example.com")
+        setCursorPosition(10)
         assertEquals("example", composingText)
     }
 
@@ -950,9 +1093,9 @@ class InputLogicTest {
     @Test fun `no intermediate commit in URL field with protocol`() {
         setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         chainInput("http://bla.com/img.jpg")
-        assertEquals("http", lastAddedWord) // todo: somehow avoid?
+        assertEquals("", lastAddedWord)
         assertEquals("http://bla.com/img.jpg", text)
-        assertEquals("bla.com/img.jpg", composingText)
+        assertEquals("http://bla.com/img.jpg", composingText)
     }
 
     @Test fun `no intermediate commit in URL field with protocol and URL detection`() {
