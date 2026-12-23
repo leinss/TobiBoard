@@ -151,10 +151,31 @@ class KeyboardTypingFlowTest {
     fun anAddressInAnEmailFieldIsSavedFromTheStripAndSuggestedAgain() =
         saveAnAddressFromTheStrip(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
 
-    private fun saveAnAddressFromTheStrip(fieldType: Int) {
-        val address = "max.muster@example.com"
+    @Test
+    fun anAddressInAFieldThatAsksForNoSuggestionsIsSavedFromTheStripAndSuggestedAgain() =
+        saveAnAddressFromTheStrip(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+
+    @Test
+    fun aDomainIsSavedFromTheStripAndSuggestedAgain() =
+        saveAnAddressFromTheStrip(InputType.TYPE_CLASS_TEXT, "leinss.xyz")
+
+    @Test
+    fun aFieldThatAsksForNoSuggestionsShowsThem() {
+        setFieldType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        "hello".forEach { tapKey(it) }
+        assertTrue("the strip is empty", waitFor(TIMEOUT_MS) { wordsInStrip().isNotEmpty() })
+        tap(assertKey(Constants.CODE_SPACE))
+        "you".forEach { tapKey(it) }
+        assertEquals("hello you", readFieldText())
+    }
+
+    private fun setFieldType(fieldType: Int) {
         scenario.onActivity { editText.inputType = fieldType } // restarts the input
         awaitKeyboardSettled()
+    }
+
+    private fun saveAnAddressFromTheStrip(fieldType: Int, address: String = "max.muster@example.com") {
+        setFieldType(fieldType)
         removeFromPersonalDictionary(address)
         try {
             address.forEach { if (keyCenter(it.code) == null) tapSymbolKey(it) else tapKey(it) }
@@ -171,9 +192,12 @@ class KeyboardTypingFlowTest {
 
             scenario.onActivity { editText.text.clear() }
             device.waitForIdle()
-            "max".forEach { tapKey(it) }
+            val suggested = address.substringBefore('.').any {
+                tapKey(it)
+                waitFor(1_000) { address in wordsInStrip() }
+            }
+            assertTrue("the saved address is not suggested, the strip shows ${wordsInStrip().keys}", suggested)
             val suggestion = awaitWordInStrip(address)
-            assertNotNull("the saved address is not suggested, the strip shows ${wordsInStrip().keys}", suggestion)
             tap(Point(suggestion!!.centerX(), suggestion.centerY()))
             assertTrue("the suggestion was not inserted but \"${readFieldText()}\"",
                 waitFor(TIMEOUT_MS) { readFieldText().trimEnd() == address })
