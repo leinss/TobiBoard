@@ -1076,17 +1076,20 @@ class InputLogicTest {
                 field.close()
             }
         }
-        // the user touches the word instead of the space bar, the second one is not resumed because it starts with a digit
-        for (word in listOf("mail", "3abc")) {
-            val field = RealField()
-            field.type(word)
-            field.moveCursor(2)
-            handleMessages()
-            field.moveCursor(4)
-            handleMessages()
-            field.type("de")
-            assertEquals("${word}de", field.text)
-            field.close()
+        // the user touches the word instead of the space bar, and the words with an "@" are not resumed then
+        for (urlDetection in listOf(false, true)) {
+            latinIME.prefs().edit { putBoolean(Settings.PREF_URL_DETECTION, urlDetection) }
+            for (word in listOf("mail", "@abc", "@a.b@c", "www..")) {
+                val field = RealField()
+                field.type(word)
+                field.moveCursor(word.length - 1)
+                handleMessages()
+                field.moveCursor(word.length)
+                handleMessages()
+                field.type("de")
+                assertEquals("${word}de", field.text)
+                field.close()
+            }
         }
         val field = RealField()
         field.type("mail")
@@ -1268,7 +1271,7 @@ class InputLogicTest {
         val end = System.nanoTime() + (seconds ?: 0) * 1_000_000_000
         var seed = System.getenv("TOBIBOARD_RANDOM_SEED")?.toInt() ?: 0
         val found = linkedMapOf<String, String>()
-        while (if (seconds == null) seed < 300 else System.nanoTime() < end) {
+        while (if (seconds == null) seed < 3000 else System.nanoTime() < end) {
             val random = Random(seed++)
             val setup = RandomSetup(random)
             var steps = randomSteps(random)

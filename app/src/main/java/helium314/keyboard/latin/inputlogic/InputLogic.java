@@ -2133,7 +2133,7 @@ public final class InputLogic {
             mWordComposer.setCapitalizedModeAtStartComposingTime(WordComposer.CAPS_MODE_OFF);
             mLatinIME.mHandler.postUpdateSuggestionStrip(SuggestedWords.INPUT_STYLE_RECORRECTION);
             // "unselect" the previous text
-            mConnection.finishComposingText();
+            cancelComposing();
             return;
         }
         final TextRange range = mConnection.getWordRangeAtCursor(settingsValues.mSpacingAndPunctuations, currentKeyboardScript);
@@ -2141,7 +2141,7 @@ public final class InputLogic {
         if (range.length() <= 0) {
             // Race condition, or touching a word in a non-supported script.
             mLatinIME.setNeutralSuggestionStrip();
-            mConnection.finishComposingText();
+            cancelComposing();
             return;
         }
         // If for some strange reason (editor bug or so) we measure the text before the cursor as
@@ -2155,10 +2155,16 @@ public final class InputLogic {
                 && !StringUtilsKt.looksLikeAddress(range.mWord)) { // an address can start with a digit
             mSuggestionStripViewAccessor.setNeutralSuggestionStrip();
             // "unselect" the previous text
-            mConnection.finishComposingText();
+            cancelComposing();
             return;
         }
         restartSuggestions(range);
+    }
+
+    /** Keeps the text as it is. The word composer must stop too, or the next key writes its word a second time. */
+    private void cancelComposing() {
+        mConnection.finishComposingText();
+        mWordComposer.reset();
     }
 
     private void restartSuggestions(final TextRange range) {
@@ -2919,8 +2925,7 @@ public final class InputLogic {
         if (!mConnection.mayHaveLostComposingText()) return;
         if (!mConnection.hasLostComposingText()) {
             // the field was only late, better cancel composing (should be restarted automatically)
-            mConnection.finishComposingText();
-            mWordComposer.reset();
+            cancelComposing();
             return;
         }
         Log.w(TAG, "The field lost the composing text, no suggestions until the next field");
