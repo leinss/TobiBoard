@@ -70,7 +70,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
     private static final int NUM_CHARS_TO_GET_AFTER_CURSOR = 40;
     // The longest e-mail address of RFC 5321. A shorter read cut a long address into a fragment.
     // The start of a longer link is not found, so its parts stay single words.
-    private static final int MAX_ADDRESS_LENGTH = 254;
+    public static final int MAX_ADDRESS_LENGTH = 254;
     private static final int INVALID_CURSOR_POSITION = -1;
 
     // The end of the text and the cursor position before each of the last changes, for fields that answer late.

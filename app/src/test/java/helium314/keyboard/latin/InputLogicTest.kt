@@ -1330,6 +1330,22 @@ class InputLogicTest {
             functionalKeyPress(KeyCode.DELETE)
             assertTrue(learned in unlearnedWords, "$link: $unlearnedWords")
         }
+        // a comma or a "*" ends the link, but what follows can still be a part of it
+        for (link in listOf("https://example.com/?k=ab", "www.example.com/ab", "example.com/ab", "example.com", "ftp://example.com/ab")) {
+            for (separator in ",*;)") {
+                setText("")
+                learnedWords.clear()
+                chainInput("an $link${separator}hunter ")
+                assertEquals("an $link${separator}hunter ", text)
+                assertFalse("hunter" in learnedWords, "$link$separator: $learnedWords")
+                chainInput("so ")
+                assertEquals("so", learnedWords.last())
+            }
+        }
+        setText("")
+        learnedWords.clear()
+        chainInput("und/oder,dann max@example.com,anna ")
+        assertEquals(listOf("und", "oder", "dann", "max@example.com", "anna"), learnedWords)
         // in fields and with settings that keep more in one word
         currentInputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         for (typed in listOf("localhost:3000/reset?token=abc", "ftp://$login@example.com", "example.com/reset?token=abc")) {

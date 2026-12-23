@@ -263,7 +263,7 @@ class WordData(
             return false // package ignored
         val inputAttributes = InputAttributes(keyboard.mId.mEditorInfo, false, "")
         val isEmailField = InputTypeUtils.isEmailVariation(inputAttributes.mInputType and InputType.TYPE_MASK_VARIATION)
-        if (inputAttributes.mIsPasswordField || inputAttributes.mNoLearning || isEmailField)
+        if (inputAttributes.mIsPasswordField || inputAttributes.mNoLearning || isEmailField || inputAttributes.mAsksForNoSuggestions)
             return false // probably some more inputAttributes to consider
         val ignoreWords = getWordIgnoreList(context)
         // how to deal with the ignore list?

@@ -262,6 +262,7 @@ private val DOMAIN_ENDINGS = ("com net org info biz xyz app dev io ai co me tv s
     "berlin hamburg koeln wien bayern jetzt").split(' ').toHashSet()
 // Some dictionaries have these as words, but they are hardly ever typed as a word right after a period.
 private val ENDINGS_THAT_ARE_NO_WORDS = "com net org de ch app xyz dev io ai co".split(' ').toHashSet()
+private val NO_PART_OF_DOMAIN = Regex("[^\\p{L}\\p{N}.@-]") // "max@example.com" is no domain
 private val DOMAIN = Regex("(?:[\\p{L}\\p{N}][\\p{L}\\p{N}-]*\\.)+([a-z]{2,})")
 
 /**
@@ -342,13 +343,21 @@ private fun isLink(address: String) = findLink(address, 0) != null || findDomain
 fun containsAddress(word: String) =
     word.indexOf('@') > 0 || "://" in word || word.splitOnWhitespace().any { lengthOfAddressAtEnd(it) > 0 }
 
+/** whether there is a link after the last space in [text], also with text after it, like "example.com/?a=b,c*" */
+private fun endsInLink(text: CharSequence): Boolean {
+    val part = text.takeLastWhile { !it.isWhitespace() }
+    return "://" in part || LINK_START.containsMatchIn(part) || '=' in part.toString().substringAfter('?', "")
+        || part.split(NO_PART_OF_DOMAIN).any { findDomain(it, 0) != null }
+}
+
 /**
  * What the keyboard learns without being asked from the typed [word], null if nothing. [textBeforeCursor] ends
  * with the word. Of a link that is only the domain, because the path can hold a secret, and nothing of a link
- * with a "?", "#" or "@". An e-mail address must follow a space, a bracket or a quote, because the password and
+ * with a "?", "#" or "@", or of what follows a link without a space. An e-mail address must follow a space, a bracket or a quote, because the password and
  * the host in the address of a server look like one. A part like "mail@example" is not learned.
  */
 fun wordToLearn(word: String, textBeforeCursor: CharSequence?, spacingAndPunctuations: SpacingAndPunctuations): String? {
+    if (textBeforeCursor != null && endsInLink(textBeforeCursor.removeSuffix(word))) return null
     if (!containsAddress(word)) // "localhost/a?b=c" is one word in a field for links
         return stripTrailingSeparatorsAndConnectors(word, spacingAndPunctuations).takeIf { stripped -> stripped.none { it in "/?#" } }
     val address = wordForDictionary(word)

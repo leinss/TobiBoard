@@ -1948,8 +1948,8 @@ public final class InputLogic {
         // expect to receive non-words.
         if ((!settingsValues.needsToLookupSuggestions() && !mWordComposer.isBatchMode()) || TextUtils.isEmpty(suggestion))
             return;
-        final CharSequence textBeforeCursor = StringUtilsKt.containsAddress(suggestion)
-                ? mConnection.getTextBeforeCursor(suggestion.length() + 1, 0) : null;
+        final CharSequence textBeforeCursor = mConnection.getTextBeforeCursor(
+                suggestion.length() + RichInputConnection.MAX_ADDRESS_LENGTH, 0);
         final String word = StringUtilsKt.wordToLearn(suggestion, textBeforeCursor, settingsValues.mSpacingAndPunctuations);
         if (word == null) return;
         if (!settingsValues.mayLearn()) {
