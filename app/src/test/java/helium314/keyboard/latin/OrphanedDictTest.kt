@@ -3,6 +3,7 @@ package helium314.keyboard.latin
 
 import androidx.core.content.edit
 import androidx.test.core.app.ApplicationProvider
+import helium314.keyboard.latin.personalization.PersonalizationHelper
 import helium314.keyboard.latin.settings.Settings
 import helium314.keyboard.latin.utils.prefs
 import java.io.File
@@ -36,15 +37,14 @@ class OrphanedDictTest {
         filesDir.listFiles()?.forEach { if (it.name.endsWith(".dict")) it.deleteRecursively() }
     }
 
-    /** As the update from the last release does it, twice, because the step runs at each update. */
+    /** The app does this at each start. */
     @Test
-    fun theUpgradeKeepsTheLearnedWordsOfEachLanguage() {
+    fun theLearnedWordsOfEachLanguageAreTakenOver() {
         dict("c.de.dict", "deutsch")
         dict("c.en-US.dict", "english")
         dict("userunigram.de.dict", "personal")
         repeat(2) {
-            ApplicationProvider.getApplicationContext<App>().prefs().edit { putInt(Settings.PREF_VERSION_CODE, 6816) }
-            checkVersionUpgrade(ApplicationProvider.getApplicationContext<App>())
+            takeOverLearnedWords(filesDir)
             assertEquals(
                 expected("UserHistoryDictionary.de.dict", "deutsch") +
                     expected("UserHistoryDictionary.en-US.dict", "english") + expected("userunigram.de.dict", "personal"),
@@ -53,21 +53,64 @@ class OrphanedDictTest {
         }
     }
 
+    /** Before the first unlock the files dir cannot be read, but the upgrade stores the version. */
     @Test
-    fun theNewestFolderWinsAndTheOthersGo() {
+    fun aStartAfterTheUpgradeStillTakesThemOver() {
+        val app = ApplicationProvider.getApplicationContext<App>()
+        dict("c.de.dict", "deutsch")
+        app.prefs().edit { putInt(Settings.PREF_VERSION_CODE, 6816) }
+        checkVersionUpgrade(app)
+        assertEquals(expected("c.de.dict", "deutsch"), dictFiles(), "the upgrade must not touch them")
+        app.onCreate()
+        assertEquals(expected("UserHistoryDictionary.de.dict", "deutsch"), dictFiles())
+    }
+
+    @Test
+    fun theNewestFolderWinsAndTheOthersStay() {
         dict("a0.de.dict", "old", 1_000_000L)
         dict("c.de.dict", "new", 3_000_000L)
         dict("b.de.dict", "middle", 2_000_000L)
         takeOverLearnedWords(filesDir)
-        assertEquals(expected("UserHistoryDictionary.de.dict", "new"), dictFiles())
+        assertEquals(
+            expected("UserHistoryDictionary.de.dict", "new") + expected("a0.de.dict", "old") + expected("b.de.dict", "middle"),
+            dictFiles()
+        )
     }
 
+    /** The current folder can be an empty one, then the old folder is the only copy. */
     @Test
-    fun currentLearnedWordsAreNotReplaced() {
+    fun nextToACurrentFolderTheOldOneStays() {
         dict("UserHistoryDictionary.de.dict", "current")
         dict("c.de.dict", "old")
         takeOverLearnedWords(filesDir)
-        assertEquals(expected("UserHistoryDictionary.de.dict", "current"), dictFiles())
+        assertEquals(expected("UserHistoryDictionary.de.dict", "current") + expected("c.de.dict", "old"), dictFiles())
+    }
+
+    @Test
+    fun aRenameThatStoppedHalfwayGoesOn() {
+        dict("c.de.dict", "deutsch")
+        File(filesDir, "c.de.dict/c.de.dict.body").renameTo(File(filesDir, "c.de.dict/UserHistoryDictionary.de.dict.body"))
+        takeOverLearnedWords(filesDir)
+        assertEquals(expected("UserHistoryDictionary.de.dict", "deutsch"), dictFiles())
+    }
+
+    @Test
+    fun aFailedRenameKeepsTheOldFolder() {
+        dict("c.de.dict", "deutsch")
+        assertTrue(filesDir.setWritable(false))
+        try { takeOverLearnedWords(filesDir) } finally { filesDir.setWritable(true) }
+        assertEquals(setOf("deutsch body", "deutsch header"), dictFiles().values.toSet())
+        takeOverLearnedWords(filesDir)
+        assertEquals(expected("UserHistoryDictionary.de.dict", "deutsch"), dictFiles())
+    }
+
+    @Test
+    fun deletingTheLearnedWordsAlsoDeletesTheOldFolders() {
+        dict("UserHistoryDictionary.de.dict", "current")
+        dict("c.de.dict", "old")
+        dict("userunigram.de.dict", "personal")
+        PersonalizationHelper.removeAllUserHistoryDictionaries(ApplicationProvider.getApplicationContext<App>())
+        assertEquals(expected("userunigram.de.dict", "personal"), dictFiles())
     }
 
     @Test

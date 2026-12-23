@@ -110,4 +110,16 @@ class ClipboardRetentionTest {
             assertEquals(preset, context.prefs().getInt(Settings.PREF_CLIPBOARD_HISTORY_RETENTION_TIME, 0))
         }
     }
+
+    /** The old slider had each minute. A shorter time than the chosen one would delete clips. */
+    @Test fun theUpgradeNeverShortensTheTime() {
+        val expected = mapOf(1 to 1, 2 to 5, 37 to 60, 60 to 60, 120 to 360, 200 to 360, 1000 to 1440, 1440 to 1440,
+            1441 to Settings.CLIPBOARD_RETENTION_UNLIMITED, 100_000 to 43200)
+        for ((stored, result) in expected) {
+            setRetention(stored)
+            context.prefs().edit { putInt(Settings.PREF_VERSION_CODE, 6816) }
+            checkVersionUpgrade(context)
+            assertEquals(result, context.prefs().getInt(Settings.PREF_CLIPBOARD_HISTORY_RETENTION_TIME, 0), "stored $stored")
+        }
+    }
 }

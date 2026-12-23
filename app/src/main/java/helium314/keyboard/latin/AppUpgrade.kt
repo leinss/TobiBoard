@@ -632,17 +632,13 @@ private object AppUpgrade {
             prefs.edit { putInt(Settings.PREF_CLIPBOARD_HISTORY_RETENTION_TIME, Settings.CLIPBOARD_RETENTION_NO_LIMIT_MINUTES) }
         }
         // 7.5.0 replaced the retention slider with a list of presets, and uses a new "unlimited" value.
-        // Snap whatever the slider stored to the closest preset, so the setting always shows a label.
+        // Take the next longer preset for what the slider stored: a shorter one deletes clips too early.
         if (oldVersion <= 7400) {
             val stored = prefs.getInt(Settings.PREF_CLIPBOARD_HISTORY_RETENTION_TIME, Defaults.PREF_CLIPBOARD_HISTORY_RETENTION_TIME)
             val retention = if (Settings.isClipboardRetentionUnlimited(stored.toLong())) Settings.CLIPBOARD_RETENTION_UNLIMITED
-                else Settings.CLIPBOARD_RETENTION_PRESETS.minBy { kotlin.math.abs(it - stored) }
+                else Settings.CLIPBOARD_RETENTION_PRESETS.run { firstOrNull { it >= stored } ?: last() }
             prefs.edit { putInt(Settings.PREF_CLIPBOARD_HISTORY_RETENTION_TIME, retention) }
         }
-        // Releases up to 6.8.16 named the learned-words folders with a short R8 class name, so the
-        // current one finds neither the words nor, for "delete learned words", the folders (R-12).
-        // The dictionaries are in the normal files dir, not in the device protected one.
-        if (oldVersion <= 8036) takeOverLearnedWords(context.filesDir)
         // Up to 7.12.2 the crash reports were in the external files dir, which other apps with the
         // storage permission can read on Android 9 and lower. 7.13.0 did not delete them.
         if (oldVersion in 1..8036) {
@@ -672,19 +668,28 @@ internal fun isOrphanedLearnedWordsDict(fileName: String): Boolean =
     fileName.endsWith(".dict") && fileName.substringBefore('.').removePrefix("spellcheck_") !in WRITABLE_DICT_NAMES
 
 /**
- * Gives the newest orphaned learned-words folder of each language the current name, so that the
- * words stay, and deletes the older ones. A current folder is never replaced.
+ * Releases up to 6.8.16 named the learned-words folders with a short R8 class name, so the current
+ * name does not find the words. Gives the newest old folder of each language the current name.
+ *
+ * Runs at each start and not as an upgrade step: before the first unlock the files dir cannot be
+ * read, and the version is stored all the same. Deletes nothing, a folder that is not taken over
+ * can be the only copy. "Delete learned words" removes those too.
  */
 internal fun takeOverLearnedWords(filesDir: File) {
-    val orphans = filesDir.listFiles().orEmpty().filter { isOrphanedLearnedWordsDict(it.name) }
+    val orphans = filesDir.listFiles().orEmpty()
+        .filter { it.isDirectory && isOrphanedLearnedWordsDict(it.name) && !it.name.startsWith("spellcheck_") }
     orphans.groupBy { it.name.substringAfter('.') }.forEach { (languageAndExtension, folders) ->
         val current = File(filesDir, "UserHistoryDictionary.$languageAndExtension")
-        val newest = folders.filter { it.isDirectory && !it.name.startsWith("spellcheck_") }.maxByOrNull { it.lastModified() }
-        if (newest != null && !current.exists()) {
-            // The files in it repeat the name of the folder: "c.de.dict/c.de.dict.body".
-            newest.listFiles()?.forEach { it.renameTo(File(newest, current.name + it.name.substringAfter(languageAndExtension))) }
-            if (!newest.renameTo(current)) Log.e("upgrade", "could not take over the learned words")
-        }
-        folders.forEach { if (it != newest || current.exists()) it.deleteRecursively() }
+        if (current.exists()) return@forEach
+        val newest = folders.maxBy { it.lastModified() }
+        // The files in it repeat the name of the folder: "c.de.dict/c.de.dict.body".
+        val files = newest.listFiles().orEmpty().map { it to File(newest, current.name + it.name.substringAfter(languageAndExtension)) }
+        if (files.any { (old, new) -> old != new && !old.renameTo(new) } || !newest.renameTo(current))
+            Log.e("upgrade", "could not take over the learned words")
     }
+}
+
+/** For "delete learned words": the folders that [takeOverLearnedWords] left would come back. */
+internal fun deleteOrphanedLearnedWords(filesDir: File) {
+    filesDir.listFiles()?.forEach { if (isOrphanedLearnedWordsDict(it.name)) it.deleteRecursively() }
 }
