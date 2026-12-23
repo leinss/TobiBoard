@@ -14,6 +14,7 @@ import helium314.keyboard.latin.common.ComposedData
 import helium314.keyboard.latin.common.Constants
 import helium314.keyboard.latin.common.InputPointers
 import helium314.keyboard.latin.common.StringUtils
+import helium314.keyboard.latin.common.looksLikeAddress
 import helium314.keyboard.latin.define.DebugFlags
 import helium314.keyboard.latin.define.DecoderSpecificConstants.SHOULD_AUTO_CORRECT_USING_NON_WHITE_LISTED_SUGGESTION
 import helium314.keyboard.latin.define.DecoderSpecificConstants.SHOULD_REMOVE_PREVIOUSLY_REJECTED_SUGGESTION
@@ -81,7 +82,12 @@ class Suggest(private val mDictionaryFacilitator: DictionaryFacilitator) {
         val capsMode = getCapsModeForTyping(wordComposer, keyboard)
         val suggestionsContainer = ArrayList(suggestionResults)
         capitalizeAndAddTrailingSingleQuotes(suggestionsContainer, capsMode, trailingSingleQuotesCount, mDictionaryFacilitator.mainLocale)
-        val capitalizedTypedWord = capitalize(typedWordString, capsMode, mDictionaryFacilitator.mainLocale)
+        val isAddress = looksLikeAddress(typedWordString)
+        // The lookup reads separators as spaces and finds "max muster example com" for "max.muster@example.com".
+        // Only another address can take the place of an address.
+        if (isAddress) suggestionsContainer.removeAll { !looksLikeAddress(it.mWord) }
+        val capitalizedTypedWord = if (isAddress) typedWordString
+            else capitalize(typedWordString, capsMode, mDictionaryFacilitator.mainLocale)
 
         // store the original SuggestedWordInfo for typed word, as it will be removed
         // we may want to re-add it in case auto-correction happens, so that the original word can at least be selected
@@ -107,6 +113,8 @@ class Suggest(private val mDictionaryFacilitator: DictionaryFacilitator) {
             firstOccurrenceOfTypedWordInSuggestions,
             typedWordFirstOccurrenceWordInfo
         )
+        val completesAddress = isAddress
+            && suggestionsContainer.firstOrNull()?.mWord?.startsWith(typedWordString, ignoreCase = true) == true
         val typedWordInfo = SuggestedWordInfo(typedWordString, "", SuggestedWordInfo.MAX_SCORE,
             SuggestedWordInfo.KIND_TYPED, typedWordFirstOccurrenceWordInfo?.mSourceDict ?: Dictionary.DICTIONARY_USER_TYPED,
             SuggestedWordInfo.NOT_AN_INDEX , SuggestedWordInfo.NOT_A_CONFIDENCE)
@@ -128,12 +136,15 @@ class Suggest(private val mDictionaryFacilitator: DictionaryFacilitator) {
 
         // If there is an incoming autocorrection, make sure typed word is shown, so user is able to override it.
         // Otherwise, if the relevant setting is enabled, show the typed word in the middle.
+        // A link or an e-mail address is always shown, so user is able to save it. A known address that goes on after it comes first.
         val typedWordWasCapitalized = capitalizedTypedWord != typedWordString
         val correctToCapitalizedWord = typedWordWasCapitalized && isCorrectionEnabled
             && !wordComposer.isCursorFrontOrMiddleOfComposingWord && typedWordString.drop(1).none { it.isUpperCase() }
-        val indexOfTypedWord = 1 + if (hasAutoCorrection) SuggestedWords.INDEX_OF_AUTO_CORRECTION else SuggestedWords.INDEX_OF_TYPED_WORD
+        val indexOfTypedWord = 1 + if (hasAutoCorrection || completesAddress) SuggestedWords.INDEX_OF_AUTO_CORRECTION
+            else SuggestedWords.INDEX_OF_TYPED_WORD
         if (
             (hasAutoCorrection
+                || (isAddress && inputStyle != SuggestedWords.INPUT_STYLE_RECORRECTION) // shows the typed word anyway
                 || (Settings.getValues().mCenterSuggestionTextToEnter && !wordComposer.isResumed)
                 || typedWordWasCapitalized
             ) && suggestionsList.size >= indexOfTypedWord && capitalizedTypedWord.isNotEmpty()) {
@@ -208,6 +219,7 @@ class Suggest(private val mDictionaryFacilitator: DictionaryFacilitator) {
             // If the word is mostly caps, we never auto-correct because this is almost certainly intentional.
             // This includes a word in all caps: an abbreviation that is not in the dictionary must stay as typed.
             || wordComposer.isMostlyCaps
+            || looksLikeAddress(typedWordString) // an address can differ from a known one in a single letter
             || wordComposer.isResumed // We never auto-correct when suggestions are resumed because it would be unexpected
             // If we don't have a main dictionary, we never want to auto-correct. The reason
             // for this is, the user may have a contact whose name happens to match a valid
@@ -395,6 +407,7 @@ class Suggest(private val mDictionaryFacilitator: DictionaryFacilitator) {
         private fun capitalizeAndAddTrailingSingleQuotes(
             wordInfo: SuggestedWordInfo, locale: Locale, capsMode: Int, trailingSingleQuotesCount: Int
         ): SuggestedWordInfo {
+            if (looksLikeAddress(wordInfo.mWord)) return wordInfo // suggest it as the user saved it
             var capitalizedWord = capitalize(wordInfo.mWord, capsMode, locale)
             // Appending quotes is here to help people quote words. However, it's not helpful
             // when they type words with quotes toward the end like "it's" or "didn't", where

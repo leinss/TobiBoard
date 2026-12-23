@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package helium314.keyboard.latin.voice.local
 
+import helium314.keyboard.latin.utils.Log
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -150,6 +151,32 @@ class ModelDownloaderTest {
         assertEquals("the token must not reach the redirect target", null, hops[1].authorization)
     }
 
+    @Test fun aFailedDownloadNamesNeitherTheTokenNorTheSignatureOfTheRedirectTarget() = runBlocking {
+        // The reason of a failure is logged, stored and shown in a notification.
+        val model = testModel(payloadSha, path = TinyRangeHttpServer.BROKEN_REDIRECT_PATH)
+        val states = mutableListOf<DownloadState>()
+        Log.clearForTests()
+        ModelDownloader().download(tmp.root, model, authToken = "test-token-xyz") { states.add(it) }
+
+        assertEquals(TinyRangeHttpServer.SIGNED_PATH, server.requests.last().path)
+        val reason = (states.last() as DownloadState.Failed).reason
+        assertTrue(reason, reason.startsWith("HTTP 302 without Location for "))
+        (Log.getLog().map { it.message } + reason).forEach {
+            assertFalse("the token is in: $it", it.contains("test-token-xyz"))
+            assertFalse("the signature is in: $it", it.contains("not-a-real-signature"))
+        }
+    }
+
+    @Test fun aTokenThatNoHeaderAcceptsFailsWithoutARequestAndIsNotQuoted() = runBlocking {
+        val states = mutableListOf<DownloadState>()
+        Log.clearForTests()
+        ModelDownloader().download(tmp.root, testModel(payloadSha), authToken = "test-token-\u00e4-xyz") { states.add(it) }
+
+        assertEquals(listOf<DownloadState>(DownloadState.Failed("Invalid access token")), states)
+        assertTrue("expected no request, got ${server.requests}", server.requests.isEmpty())
+        assertTrue(Log.getLog().none { it.message.contains("test-token") }) // "xyz" is in the package name too
+    }
+
     @Test fun aContentRangeThatDoesNotContinueOurPartFileRestartsTheDownloadFromScratch() = runBlocking {
         // The file behind the URL changed: the bytes on disk belong to an older revision, and
         // appending to them would only be caught by the SHA-256 check after the whole download.
@@ -283,6 +310,16 @@ private class TinyRangeHttpServer(private val payload: ByteArray) {
                 return
             }
 
+            // The same shape with a second hop that redirects again and names no target.
+            if (path == BROKEN_REDIRECT_PATH) {
+                writeHeaders(sock, "302 Found", listOf("Location: $SIGNED_PATH", "Content-Length: 0"))
+                return
+            }
+            if (path == SIGNED_PATH) {
+                writeHeaders(sock, "302 Found", listOf("Content-Length: 0"))
+                return
+            }
+
             lastRangeStart = if (hasRange) rangeStart else 0L
             if (hasRange && rangeBehavior != RangeBehavior.HONOUR) {
                 if (rangeBehavior == RangeBehavior.NOT_SATISFIABLE) {
@@ -341,5 +378,7 @@ private class TinyRangeHttpServer(private val payload: ByteArray) {
     companion object {
         const val PAYLOAD_PATH = "/payload.bin"
         const val REDIRECT_PATH = "/redirect.bin"
+        const val BROKEN_REDIRECT_PATH = "/broken-redirect.bin"
+        const val SIGNED_PATH = "/cdn.bin?Signature=not-a-real-signature"
     }
 }

@@ -322,6 +322,8 @@ public class LatinIME extends InputMethodService implements
                     }
                     break;
                 case MSG_RESUME_SUGGESTIONS:
+                    // The suggestions would replace the voice overlay, and with it Stop and Cancel.
+                    if (latinIme.isVoiceInputActive()) break;
                     latinIme.mInputLogic.restartSuggestionsOnWordTouchedByCursor(
                             latinIme.mSettings.getCurrent(),
                             latinIme.mKeyboardSwitcher.getCurrentKeyboardScript());
@@ -577,6 +579,9 @@ public class LatinIME extends InputMethodService implements
                     && KeyboardId.equivalentEditorInfoForKeyboard(editorInfo, mAppliedEditorInfo)) {
                 // Typically this is the second onStartInputView after orientation changed.
                 resetPendingImsCallback();
+                // This drops the finish call too, and two fields can be equivalent for the keyboard.
+                final LatinIME latinIme = getOwnerInstance();
+                if (latinIme != null) latinIme.cancelVoiceInputOfAnotherEditor(editorInfo);
             } else {
                 if (mPendingSuccessiveImsCallback) {
                     // This is the first onStartInputView after orientation changed.
@@ -696,14 +701,7 @@ public class LatinIME extends InputMethodService implements
             @Override
             public void onRecordingStarted() {
                 if (isVoiceHapticEnabled()) AudioAndHapticFeedbackManager.getInstance().vibrate(25L);
-                if (mSuggestionStripView != null) {
-                    mSuggestionStripView.setVoiceTelemetryProvider(() ->
-                        new kotlin.Pair<>(mVoiceInputManager.getCurrentAmplitude(),
-                            mVoiceInputManager.getCurrentDurationMs()));
-                    mSuggestionStripView.setVoiceMaxDurationProvider(
-                        () -> mVoiceInputManager.getMaxDurationMs());
-                    mSuggestionStripView.showRecordingOverlay();
-                }
+                showVoiceOverlay();
                 // The strip can exist and be hidden (emoji keyboard). Then the overlay is not
                 // visible, and the toast is the only sign that the microphone is on.
                 if (!isSuggestionStripShown()) mKeyboardSwitcher.showToast(R.string.voice_recording, true);
@@ -995,6 +993,8 @@ public class LatinIME extends InputMethodService implements
             Toast.makeText(this, R.string.text_fix_error_selection_changed, Toast.LENGTH_LONG).show();
             return;
         }
+        // commitText would replace only the word that is still composing
+        mInputLogic.finishInput();
         if (wholeField) {
             // No selection was made: select the entire field, then commitText replaces it.
             mInputLogic.mConnection.setSelection(0, current.length());
@@ -1102,6 +1102,8 @@ public class LatinIME extends InputMethodService implements
             Toast.makeText(this, R.string.voice_undo_nothing, Toast.LENGTH_SHORT).show();
             return;
         }
+        // the last word can be composing again, and the text field deletes only text before that word
+        mInputLogic.finishInput();
         mInputLogic.mConnection.deleteTextBeforeCursor(inserted.length());
         if (restore != null && !restore.isEmpty()) {
             mInputLogic.mConnection.commitText(restore, 1);
@@ -1478,6 +1480,9 @@ public class LatinIME extends InputMethodService implements
             // (the connection-not-ready buffer is per-session) so they can never replay into this
             // one. Must run before the resetCaches success branch below calls onInputConnectionReady.
             discardPendingEarlyInputs();
+            // A restart on another field does not call onFinishInputView, so without this the
+            // microphone stays open and records for a field the user has left (R-18).
+            cancelVoiceInputOfAnotherEditor(editorInfo);
         }
 
         StatsUtils.onStartInputView(editorInfo.inputType,
@@ -1577,6 +1582,8 @@ public class LatinIME extends InputMethodService implements
                 mSuggestionStripView.setToolbarVisibility(true);
             }
         }
+        // The strip is new after a rotation, and the calls above clear it in any case.
+        showVoiceOverlay();
 
         mainKeyboardView.setMainDictionaryAvailability(mDictionaryFacilitator.hasAtLeastOneInitializedMainDictionary());
         mainKeyboardView.setKeyPreviewPopupEnabled(currentSettingsValues.mKeyPreviewPopupOn);
@@ -2604,9 +2611,44 @@ public class LatinIME extends InputMethodService implements
      */
     @Nullable
     public String getEditorSessionId() {
-        final EditorInfo ei = getCurrentInputEditorInfo();
-        if (ei == null) return null;
-        return ei.packageName + "/" + ei.fieldId + "/" + ei.inputType;
+        return editorSessionId(getCurrentInputEditorInfo());
+    }
+
+    @Nullable
+    private static String editorSessionId(@Nullable final EditorInfo ei) {
+        return ei == null ? null : ei.packageName + "/" + ei.fieldId + "/" + ei.inputType;
+    }
+
+    private boolean isVoiceInputActive() {
+        return mVoiceInputManager != null
+                && mVoiceInputManager.getState() != VoiceInputManager.State.IDLE;
+    }
+
+    /** Draws the overlay for the recording or the transcription that is in progress, if any. */
+    private void showVoiceOverlay() {
+        if (mSuggestionStripView == null || !isVoiceInputActive()) return;
+        mSuggestionStripView.setVoiceTelemetryProvider(() ->
+                new kotlin.Pair<>(mVoiceInputManager.getCurrentAmplitude(),
+                        mVoiceInputManager.getCurrentDurationMs()));
+        mSuggestionStripView.setVoiceMaxDurationProvider(() -> mVoiceInputManager.getMaxDurationMs());
+        mSuggestionStripView.showRecordingOverlay();
+        switch (mVoiceInputManager.getState()) {
+            case PREPARING -> mSuggestionStripView.showPreparingOverlay();
+            case TRANSCRIBING -> mSuggestionStripView.showTranscribingOverlay();
+            default -> { }
+        }
+    }
+
+    /**
+     * Input starts in the field of {@code editorInfo}: stops a dictation that belongs to another
+     * field. {@code restarting} cannot tell: after a rotation the framework starts the same field
+     * again with {@code restarting == false} and without a finish call.
+     */
+    private void cancelVoiceInputOfAnotherEditor(@Nullable final EditorInfo editorInfo) {
+        if (mVoiceInputManager != null
+                && mVoiceInputManager.startedInAnotherEditor(editorSessionId(editorInfo))) {
+            cancelVoiceRecordingIfCapturing();
+        }
     }
 
     private void cancelVoiceRecordingIfCapturing() {
@@ -2615,8 +2657,7 @@ public class LatinIME extends InputMethodService implements
         // insert text into a stale field a few seconds later. An on-device transcription is spared
         // by cancelForLifecycle — it's fast and offline, so a transient window-hide must not silently
         // drop the user's utterance. Explicit cancel (the X button) and onDestroy still abort it.
-        if (mVoiceInputManager != null
-                && mVoiceInputManager.getState() != VoiceInputManager.State.IDLE) {
+        if (isVoiceInputActive()) {
             mVoiceInputManager.cancelForLifecycle();
         }
     }

@@ -5,28 +5,37 @@ import android.inputmethodservice.InputMethodService
 import android.os.Bundle
 import android.os.Handler
 import android.os.Message
+import android.text.InputFilter
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.inputmethod.*
+import android.widget.EditText
 import androidx.core.content.edit
 import helium314.keyboard.ShadowInputMethodManager2
 import helium314.keyboard.ShadowLocaleManagerCompat
 import helium314.keyboard.event.Event
+import helium314.keyboard.keyboard.KeyboardActionListener
 import helium314.keyboard.keyboard.KeyboardSwitcher
 import helium314.keyboard.keyboard.MainKeyboardView
 import helium314.keyboard.keyboard.internal.keyboard_parser.floris.KeyCode
+import helium314.keyboard.latin.ShadowFacilitator2.Companion.dictionaryWords
 import helium314.keyboard.latin.ShadowFacilitator2.Companion.lastAddedWord
+import helium314.keyboard.latin.ShadowFacilitator2.Companion.learnedWords
+import helium314.keyboard.latin.ShadowFacilitator2.Companion.unlearnedWords
 import helium314.keyboard.latin.SuggestedWords.SuggestedWordInfo
 import helium314.keyboard.latin.common.Constants
 import helium314.keyboard.latin.common.LocaleUtils.constructLocale
 import helium314.keyboard.latin.common.StringUtils
+import helium314.keyboard.latin.common.looksLikeAddress
 import helium314.keyboard.latin.inputlogic.InputLogic
 import helium314.keyboard.latin.inputlogic.SpaceState
 import helium314.keyboard.latin.settings.Settings
+import helium314.keyboard.latin.suggestions.SuggestionStripView
 import helium314.keyboard.latin.utils.ScriptUtils
 import helium314.keyboard.latin.utils.SubtypeSettings
 import helium314.keyboard.latin.utils.getTimestampFormatter
 import helium314.keyboard.latin.utils.prefs
+import helium314.keyboard.latin.voice.VoiceInputManager
 import kotlinx.coroutines.Dispatchers
 import org.junit.runner.RunWith
 import org.mockito.Mockito
@@ -38,10 +47,12 @@ import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowLog
 import java.util.*
 import kotlin.math.min
+import kotlin.random.Random
 import kotlin.streams.asSequence
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
@@ -143,6 +154,83 @@ class InputLogicTest {
         handleMessages()
         assertEquals("", getText())
         assertEquals(0, pendingBufferSize)
+    }
+
+    // --- a dictation belongs to the field it was started in ---
+
+    @Test fun aRestartOnAnotherFieldTypeStopsTheRecording() {
+        val voice = startDictation()
+
+        restartInput()
+        assertEquals(VoiceInputManager.State.RECORDING, voice.getState()) // the same field again
+
+        // One view that hosts more than one field restarts the input without finishing it first.
+        currentInputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        restartInput()
+        assertEquals(VoiceInputManager.State.IDLE, voice.getState())
+    }
+
+    @Test fun aRotationInTheSameFieldKeepsTheDictation() {
+        listOf(VoiceInputManager.State.RECORDING, VoiceInputManager.State.TRANSCRIBING).forEach { state ->
+            val voice = startDictation(state)
+            rotate()
+            assertEquals(state, voice.getState())
+            voice.cancelRecording()
+        }
+    }
+
+    @Test fun aStartInAnotherFieldStopsTheDictationWithoutAFinishCall() {
+        val otherFields = listOf(
+            EditorInfo().apply { inputType = InputType.TYPE_CLASS_NUMBER },
+            EditorInfo().apply { inputType = currentInputType; fieldId = 7 },
+            EditorInfo().apply { inputType = currentInputType; packageName = "org.mozilla.firefox" },
+        )
+        for (state in listOf(VoiceInputManager.State.RECORDING, VoiceInputManager.State.TRANSCRIBING)) {
+            for (other in otherFields) {
+                val voice = startDictation(state)
+                latinIME.mHandler.onStartInput(other, false)
+                latinIME.mHandler.onStartInputView(other, false)
+                handleMessages()
+                assertEquals(VoiceInputManager.State.IDLE, voice.getState(), "$state ${other.inputType} ${other.fieldId} ${other.packageName}")
+            }
+        }
+    }
+
+    @Test fun anotherFieldRightAfterARotationStopsTheDictation() {
+        val voice = startDictation()
+        rotate()
+        // For a short time after a rotation the handler drops the calls for an equivalent field.
+        // ShadowHandler keeps the message out of the queue that hasMessages() reads.
+        latinIME.mHandler.sendMessageAtTime(Message.obtain(latinIME.mHandler, 1 /* MSG_PENDING_IMS_CALLBACK */), Long.MAX_VALUE)
+
+        fun startAgain(ei: EditorInfo) {
+            latinIME.mHandler.onFinishInputView(true)
+            latinIME.mHandler.onStartInput(ei, false)
+            latinIME.mHandler.onStartInputView(ei, false)
+        }
+        startAgain(EditorInfo().apply { inputType = currentInputType })
+        assertEquals(VoiceInputManager.State.RECORDING, voice.getState())
+        startAgain(EditorInfo().apply { inputType = currentInputType; fieldId = 7 })
+        assertEquals(VoiceInputManager.State.IDLE, voice.getState())
+        latinIME.mHandler.removeAllMessages()
+        handleMessages()
+    }
+
+    @Test fun afterARotationTheVoiceOverlayIsTheLastThingDrawn() {
+        // The cursor touches a word, so the start of input also asks for the suggestions of that word.
+        setText("hello")
+        startDictation()
+        val drawn = mutableListOf<String>()
+        val strip = Mockito.mock(SuggestionStripView::class.java) { call ->
+            if (call.method.name == "setSuggestions" || call.method.name == "showRecordingOverlay") drawn += call.method.name
+            Mockito.RETURNS_DEFAULTS.answer(call)
+        }
+        LatinIME::class.java.getDeclaredField("mSuggestionStripView").apply { isAccessible = true }.set(latinIME, strip)
+
+        rotate()
+
+        assertTrue("setSuggestions" in drawn, "$drawn")
+        assertEquals("showRecordingOverlay", drawn.last())
     }
 
     @Test fun exhaustedResetRetriesUngateInputInsteadOfHidingTheKeyboard() {
@@ -352,22 +440,1374 @@ class InputLogicTest {
         latinIME.prefs().edit { putBoolean(Settings.PREF_AUTOSPACE_AFTER_PUNCTUATION, true) }
         chainInput("http://example.net")
         assertEquals("http://example.net", text)
-        assertEquals("http", lastAddedWord)
-        assertEquals("example.net", composingText)
+        assertEquals("http://example.net", composingText)
+        setText("")
+        chainInput("www.example.net")
+        assertEquals("www.example.net", text)
+        assertEquals("www.example.net", composingText)
     }
 
     @Test fun noAutospaceForDetectedEmail() {
         latinIME.prefs().edit { putBoolean(Settings.PREF_AUTOSPACE_AFTER_PUNCTUATION, true) }
         chainInput("mail@example.com")
         assertEquals("mail@example.com", text)
-        assertEquals("mail@example", lastAddedWord) // todo: do we want this? not really nice, but don't want to be too aggressive with URL detection disabled
-        assertEquals("com", composingText) // todo: maybe this should still see the whole address as a single word? or don't be too aggressive?
+        assertEquals("", lastAddedWord)
+        assertEquals("mail@example.com", composingText)
         setText("")
         lastAddedWord = ""
         latinIME.prefs().edit { putBoolean(Settings.PREF_URL_DETECTION, true) }
         chainInput("mail@example.com")
         assertEquals("", lastAddedWord)
         assertEquals("mail@example.com", composingText)
+    }
+
+    // --- an e-mail address is one word from "mail@" on, with URL detection off ---
+
+    @Test fun anAddressIsOneWordFromTheAtSignOn() {
+        chainInput("mail@")
+        assertEquals("mail@", composingText)
+        chainInput("example.")
+        assertEquals("mail@example.", composingText)
+        chainInput("co.uk")
+        assertEquals("mail@example.co.uk", composingText)
+        assertEquals("", lastAddedWord)
+        input(' ')
+        assertEquals("mail@example.co.uk ", text)
+        assertEquals("mail@example.co.uk", lastAddedWord)
+    }
+
+    @Test fun wordsWithAPeriodAndNoAtSignAreSplitAsBefore() {
+        chainInput("hallo.wie gehts")
+        assertEquals("gehts", composingText)
+        assertEquals("wie", lastAddedWord)
+        setText("")
+        chainInput("bla.comma")
+        assertEquals("comma", composingText)
+        assertEquals("bla", lastAddedWord)
+    }
+
+    @Test fun aMentionStaysAWordAfterTheAtSign() {
+        chainInput("hi @tobias")
+        assertEquals("tobias", composingText)
+        input('.')
+        assertEquals("", composingText)
+        assertEquals("tobias", lastAddedWord)
+    }
+
+    @Test fun theWordsBeforeTheAtSignBelongToTheAddress() {
+        chainInput("an max.muster")
+        assertEquals("muster", composingText)
+        input('@')
+        assertEquals("max.muster@", composingText)
+        assertEquals(listOf("max"), unlearnedWords)
+        lastAddedWord = ""
+        chainInput("example.com")
+        assertEquals("an max.muster@example.com", text)
+        assertEquals("max.muster@example.com", composingText)
+        assertEquals("", lastAddedWord)
+
+        for (address in listOf("max_muster@example.com", "max+tag@example.com", "a.b-c.d@example.com", "123@example.com", "2max.m@example.com")) {
+            setText("")
+            chainInput(address)
+            assertEquals(address, composingText)
+            assertEquals(address, text)
+        }
+    }
+
+    @Test fun anAddressInAnEmailFieldIsOneWord() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        chainInput("max.muster@example.com")
+        assertEquals("max.muster@example.com", composingText)
+        assertEquals("", lastAddedWord)
+    }
+
+    @Test fun autocorrectionsBeforeTheAtSignAreTakenBack() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        chainInput("an max")
+        getAutocorrectedWithSeparatorAfter("Max", "max", '.')
+        chainInput("peter")
+        getAutocorrectedWithSeparatorAfter("Peter", "peter", '.')
+        chainInput("muster")
+        assertEquals("an Max.Peter.muster", text)
+        input('@'.code, changesTextBefore = true)
+        assertEquals("an max.peter.muster@", text)
+        assertEquals("max.peter.muster@", composingText)
+        assertEquals(listOf("Peter", "Max"), unlearnedWords)
+
+        // The correction is gone for good: a backspace must not revert it a second time.
+        repeat("max.peter.muster@".length + 2) { functionalKeyPress(KeyCode.DELETE) }
+        assertEquals("a", text)
+    }
+
+    @Test fun aWordThatChangedAfterItsAutocorrectionIsTakenAsItIs() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        chainInput("max")
+        getAutocorrectedWithSeparatorAfter("Max", "max", '.')
+        // the same text at another place, typed by somebody else
+        setText("Max.")
+        chainInput("muster@")
+        assertEquals("Max.muster@", text)
+        assertEquals("Max.muster@", composingText)
+    }
+
+    @Test fun anAutocorrectionWithoutAnAtSignCanStillBeReverted() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        chainInput("hullo")
+        getAutocorrectedWithSeparatorAfter("hello", "hullo", '.')
+        assertEquals("hello.", text)
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("hullo.", text)
+    }
+
+    @Test fun aPartOfAnAddressIsNotLearned() {
+        for (part in listOf("mail@", "mail@example", "max.muster@example", "mail@example.c", "3@2.50")) {
+            setText("")
+            lastAddedWord = ""
+            chainInput("$part ")
+            assertEquals("$part ", text)
+            assertEquals("", lastAddedWord.filter { it == '@' }, part)
+            assertTrue(lastAddedWord in listOf("", "max"), "$part: $lastAddedWord")
+        }
+    }
+
+    @Test fun theEndOfASentenceIsNoPartOfTheLearnedAddress() {
+        chainInput("mail@example.com. ")
+        assertEquals("mail@example.com. ", text)
+        assertEquals("mail@example.com", lastAddedWord)
+        setText("")
+        lastAddedWord = ""
+        chainInput("mail@example.com, ")
+        assertEquals("mail@example.com", lastAddedWord)
+        setText("")
+        chainInput("mail@example..") // no domain has two periods in a row
+        assertEquals("mail@example..", text)
+        assertEquals("", composingText)
+    }
+
+    @Test fun comingBackToAnAddressSelectsAllOfIt() {
+        chainInput("max.muster@example.com ")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("max.muster@example.com", composingText)
+
+        val before = "an "
+        val address = "max.muster@example.com"
+        setText("$before$address, hallo.wie")
+        for (i in 1..address.length) {
+            setCursorPosition(before.length + i)
+            assertEquals(address, composingText, "cursor after $i characters")
+        }
+        setCursorPosition("$before$address, hallo.w".length)
+        assertEquals("wie", composingText)
+
+        setText("an 123@example.com")
+        setCursorPosition(5)
+        assertEquals("123@example.com", composingText)
+
+        val longAddress = "somebody.with-a-very-long-name@department.of.many.words.example.com"
+        setText("an $longAddress")
+        setCursorPosition("an $longAddress".length - 2)
+        assertEquals(longAddress, composingText)
+    }
+
+    @Test fun typingGoesOnWithAnAddressThatIsNotComposed() {
+        for (start in listOf("mail@", "mail@example.", "max.muster@example.")) {
+            setText("an $start")
+            assertEquals("", composingText.filter { it == '.' })
+            input('c')
+            assertEquals("an ${start}c", text)
+            assertEquals("${start}c", composingText)
+        }
+    }
+
+    @Test fun withoutTheAtSignTheWordsAreSplitAgain() {
+        chainInput("max.muster@")
+        lastAddedWord = ""
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("max.muster", text)
+        assertEquals("muster", composingText)
+        input(' ')
+        assertEquals("max.muster ", text)
+        assertEquals("muster", lastAddedWord)
+
+        setText("")
+        chainInput("max_@")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("max_", text)
+        chainInput("a")
+        assertEquals("max_a", text)
+
+        setText("")
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+        chainInput("max.muster@")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("max.muster", composingText) // this field takes the whole text as one word anyway
+    }
+
+    @Test fun aKeyWithMoreThanOneCharacterGoesOnWithTheAddress() {
+        chainInput("mail@example")
+        input(".com")
+        assertEquals("mail@example.com", text)
+        assertEquals("mail@example.com", composingText)
+        assertEquals("", lastAddedWord)
+        setText("")
+        chainInput("max.muster")
+        input("@example.com")
+        assertEquals("max.muster@example.com", text)
+        assertEquals("max.muster@example.com", composingText)
+        setText("")
+        chainInput("bla")
+        input(".com")
+        assertEquals("bla.com", composingText)
+        setText("")
+        chainInput("www2.bla")
+        input(".com")
+        assertEquals("www2.bla.com", composingText)
+        chainInput("ma")
+        assertEquals("www2.bla.comma", text)
+        assertEquals("comma", composingText)
+        setText("")
+        chainInput("bla")
+        input(".wie")
+        assertEquals("wie", composingText)
+    }
+
+    @Test fun theTypedAddressIsNotInsertedTwice() {
+        chainInput("an max.muster@example.com")
+        pickSuggestion("max.muster@example.com")
+        assertEquals("an max.muster@example.com", text)
+        input('u')
+        assertEquals("an max.muster@example.com u", text) // the space after a picked word stays
+    }
+
+    // --- a link is one word from "http://", "https://" or "www." on, with URL detection off ---
+
+    @Test fun aLinkIsOneWordFromItsStartOn() {
+        for (start in listOf("http://", "https://", "www.", "Www.")) {
+            setText("")
+            lastAddedWord = ""
+            chainInput("an $start")
+            assertEquals(start, composingText)
+            lastAddedWord = ""
+            chainInput("example.com/a_b?c=1&d=2")
+            assertEquals("${start}example.com/a_b?c=1&d=2", composingText)
+            assertEquals("", lastAddedWord)
+            input(' ')
+            assertEquals("an ${start}example.com/a_b?c=1&d=2 ", text)
+            assertEquals("", lastAddedWord) // the part after the "?" can be a secret
+        }
+        assertEquals(listOf("http", "https"), unlearnedWords)
+
+        // more characters than a word in the dictionary can have
+        val long = "https://www.example.com/a/very/long/path/with-many-characters/and/still/more"
+        setText("")
+        chainInput(long)
+        assertEquals(long, text)
+        assertEquals(long, composingText)
+    }
+
+    // --- "example.com" is one word because of its ending ---
+
+    @Test fun aDomainIsOneWordAsSoonAsItsEndingIsComplete() {
+        for (domain in listOf("leinss.xyz", "Leinss.xyz", "consulting.leinss.xyz", "bbc.co.uk", "münchen-2.de", "a1.b2.org")) {
+            setText("")
+            chainInput("auf $domain")
+            assertEquals("auf $domain", text)
+            assertEquals(domain, composingText)
+            lastAddedWord = ""
+            input(' ')
+            assertEquals("auf $domain ", text)
+            assertEquals(domain, lastAddedWord)
+        }
+        // what was typed before the ending is no word of its own
+        assertEquals(listOf("leinss", "Leinss", "leinss", "consulting", "bbc.co", "münchen-2", "b2", "a1"), unlearnedWords.filter { it != "bbc" })
+
+        setText("")
+        chainInput("leinss.xyz/blog/a_b?c=1&d=2")
+        assertEquals("leinss.xyz/blog/a_b?c=1&d=2", composingText)
+        lastAddedWord = ""
+        input(' ')
+        assertEquals("", lastAddedWord)
+        setText("")
+        chainInput("leinss.xyz/blog/a_b ")
+        assertEquals("leinss.xyz", lastAddedWord)
+        for (end in listOf(". ", "? ", ", ", ") ", "! ", ": ")) {
+            setText("")
+            lastAddedWord = ""
+            chainInput("(leinss.xyz$end")
+            assertEquals("(leinss.xyz$end", text)
+            assertEquals("leinss.xyz", lastAddedWord)
+        }
+    }
+
+    @Test fun anAutocorrectionBeforeTheEndingIsTakenBack() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        chainInput("auf consultin")
+        getAutocorrectedWithSeparatorAfter("consulting", "consultin", '.')
+        chainInput("leinss")
+        getAutocorrectedWithSeparatorAfter("leins", "leinss", '.')
+        chainInput("xy")
+        assertEquals("auf consulting.leins.xy", text)
+        assertEquals("xy", composingText)
+        input('z'.code, changesTextBefore = true)
+        assertEquals("auf consultin.leinss.xyz", text)
+        assertEquals("consultin.leinss.xyz", composingText)
+        assertEquals(listOf("leins", "consulting"), unlearnedWords)
+        input(' ')
+        assertEquals("auf consultin.leinss.xyz ", text)
+        assertEquals("consultin.leinss.xyz", lastAddedWord)
+    }
+
+    @Test fun anAutocorrectionComesBackIfTheEndingGoesOnAsAWord() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        chainInput("na gzt")
+        getAutocorrectedWithSeparatorAfter("gut", "gzt", '.')
+        input('d')
+        input('e'.code, changesTextBefore = true)
+        assertEquals("na gzt.de", text)
+        assertEquals("gzt.de", composingText)
+        lastAddedWord = ""
+        input('n'.code, changesTextBefore = true)
+        assertEquals("na gut.den", text)
+        assertEquals("den", composingText)
+        assertEquals("gut", lastAddedWord)
+        assertFalse(composer.isResumed) // a resumed word is never corrected
+        input('m')
+        getAutocorrectedWithSpaceAfter("denn", "denm")
+        assertEquals("na gut.denn ", text)
+        assertEquals("denn", lastAddedWord)
+
+        // a second ending takes the correction back again
+        setText("")
+        chainInput("gzt")
+        getAutocorrectedWithSeparatorAfter("gut", "gzt", '.')
+        input('d')
+        input('e'.code, changesTextBefore = true)
+        input('n'.code, changesTextBefore = true)
+        chainInput(".xy")
+        assertEquals("gut.den.xy", text)
+        input('z'.code, changesTextBefore = true)
+        assertEquals("gzt.den.xyz", text)
+
+        setText("")
+        chainInput("bbc.co.uk")
+        assertEquals("bbc.co.uk", composingText)
+        input('r')
+        assertEquals("bbc.co.ukr", text)
+        assertEquals("ukr", composingText)
+        setText("")
+        chainInput("max.com@example.com") // still an address
+        assertEquals("max.com@example.com", composingText)
+    }
+
+    @Test fun anAutocorrectionDoesNotComeBackInADomainThatIsDone() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        fun typeCorrectedDomain() {
+            chainInput("gzt")
+            getAutocorrectedWithSeparatorAfter("gut", "gzt", '.')
+            input('d')
+            input('e'.code, changesTextBefore = true)
+            assertEquals("gzt.de", composingText)
+        }
+        typeCorrectedDomain()
+        input(' ')
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("gzt.de", composingText)
+        input('n')
+        assertEquals("gzt.den", text)
+
+        setText("foo.de ")
+        typeCorrectedDomain()
+        setCursorPosition(6)
+        assertEquals("foo.de", composingText)
+        input('n')
+        assertEquals("foo.den gzt.de", text)
+        assertEquals("den", composingText)
+    }
+
+    @Test fun aDomainSplitsTwiceIfTwoEndingsGoOnAsWords() {
+        for (typed in listOf("gut.denn.dem", "gut.Danke", "gut.danke", "gut.wie", "gut.com-", "gut.comic.com")) {
+            setText("")
+            chainInput("na $typed")
+            assertEquals("na $typed", text)
+        }
+        assertEquals("comic.com", composingText.removePrefix("gut."))
+        setText("")
+        chainInput("gut.denn.dem")
+        assertEquals("dem", composingText)
+        setText("")
+        chainInput("gut.danke")
+        assertEquals("danke", composingText)
+        assertEquals("gut", lastAddedWord)
+        setText("")
+        chainInput("gut.Danke")
+        assertEquals("Danke", composingText)
+    }
+
+    @Test fun anEndingThatIsAWordNeedsAMarkOfALink() {
+        // these are in the German main dictionary
+        dictionaryWords = setOf("so", "in", "es", "am", "it", "is", "to", "me", "do", "no", "be", "im", "man", "jetzt", "com", "net", "org", "de", "info")
+        for (typed in listOf("ja.so", "ok.in", "gut.es", "da.am", "ja.it", "ja.is", "ja.to", "ja.me", "ja.do", "ja.no", "ja.be", "ja.im", "ja.man", "ja.jetzt", "ja.info")) {
+            setText("")
+            unlearnedWords.clear()
+            chainInput(typed)
+            assertEquals(typed.substringAfter('.'), composingText)
+            assertEquals(typed.substringBefore('.'), lastAddedWord)
+            input(' ')
+            assertEquals("$typed ", text)
+            assertEquals(typed.substringAfter('.'), lastAddedWord)
+            assertEquals(listOf<String>(), unlearnedWords)
+        }
+        for (typed in listOf("ja.so/", "ja.so/a", "www.ja.so", "https://ja.so")) {
+            setText("")
+            chainInput(typed)
+            assertEquals(typed, composingText)
+        }
+        for (typed in listOf("leinss.de", "leinss.com", "leinss.org", "leinss.net", "leinss.xyz", "leinss.app", "leinss.ch", "leinss.at")) {
+            setText("")
+            chainInput(typed)
+            assertEquals(typed, composingText)
+        }
+        setText("")
+        chainInput("ja.so/")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("so", composingText)
+        // "at" is an English word
+        dictionaryWords = setOf("at", "app")
+        setText("")
+        chainInput("leinss.at")
+        assertEquals("at", composingText)
+        setText("")
+        chainInput("leinss.app")
+        assertEquals("leinss.app", composingText)
+        // without a dictionary nobody knows whether the ending is a word
+        dictionaryWords = null
+        setText("")
+        chainInput("leinss.at")
+        assertEquals("at", composingText)
+        setText("")
+        chainInput("leinss.xyz")
+        assertEquals("leinss.xyz", composingText)
+    }
+
+    @Test fun abbreviationsNumbersAndFilesAreTypedAsBefore() {
+        for (typed in listOf("z.B.", "d.h.", "u.a.", "3.5", "12.30", "main.rs", "readme.md", "z.b. so", "i.d.R.", "1.de", "a..de")) {
+            setText("")
+            lastAddedWord = ""
+            unlearnedWords.clear()
+            chainInput("na $typed")
+            assertEquals("na $typed", text)
+            assertEquals(typed.takeLastWhile { it.isLetter() }, composingText.takeLastWhile { it.isLetter() }, typed)
+            if (typed != "1.de") {
+                assertFalse('.' in composingText, "$typed: $composingText")
+                assertEquals(listOf<String>(), unlearnedWords)
+            }
+        }
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        for ((typed, corrected) in listOf("reedme.md" to "readme", "mian.rs" to "main")) {
+            setText("")
+            chainInput(typed.substringBefore('.'))
+            getAutocorrectedWithSeparatorAfter(corrected, typed.substringBefore('.'), '.')
+            chainInput(typed.substringAfter('.') + " ")
+            assertEquals(corrected + typed.substring(typed.indexOf('.')) + " ", text)
+        }
+    }
+
+    @Test fun comingBackToADomainSelectsAllOfIt() {
+        val domain = "consulting.leinss.xyz"
+        setText("auf $domain. Dann")
+        for (i in 1..domain.length) {
+            setCursorPosition(4 + i)
+            assertEquals(domain, composingText, "cursor after $i characters")
+        }
+        setText("")
+        chainInput("$domain ")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals(domain, composingText)
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("consulting.leinss.xy", text)
+        assertEquals("xy", composingText)
+        input('z')
+        assertEquals(domain, composingText)
+        input('a')
+        assertEquals("consulting.leinss.xyza", text)
+        assertEquals("xyza", composingText)
+
+        setText("foo.de")
+        setCursorPosition(2)
+        input('x')
+        assertEquals("foxo.de", text)
+
+        dictionaryWords = setOf("so")
+        setText("ja.so gut")
+        setCursorPosition(4)
+        assertEquals("so", composingText)
+    }
+
+    @Test fun aDomainIsNotTouchedWhereItWasOneWordBefore() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        chainInput("leinss.development")
+        assertEquals("leinss.development", composingText)
+        setInputType(InputType.TYPE_CLASS_TEXT)
+        latinIME.prefs().edit { putBoolean(Settings.PREF_URL_DETECTION, true) }
+        setText("")
+        chainInput("leinss.development")
+        assertEquals("leinss.development", text)
+        assertEquals("leinss.development", composingText)
+    }
+
+    @Test fun aLinkWithAnIpAddressIsOneWord() { // https://github.com/HeliBorg/HeliBoard/issues/2082
+        chainInput("http://142.2")
+        assertEquals("http://142.2", composingText)
+        chainInput("51.223.142")
+        assertEquals("http://142.251.223.142", text)
+        assertEquals("http://142.251.223.142", composingText)
+        setText("")
+        latinIME.prefs().edit { putBoolean(Settings.PREF_URL_DETECTION, true) }
+        chainInput("http://142.251.223.142")
+        assertEquals("http://142.251.223.142", text)
+    }
+
+    @Test fun aPartOfALinkIsNotLearned() {
+        for (part in listOf("http://", "https://example", "www.", "www.example", "https://www.example", "http://142.2", "http://localhost:3000/a")) {
+            setText("")
+            chainInput(part)
+            lastAddedWord = ""
+            input(' ')
+            assertEquals("$part ", text)
+            assertEquals("", lastAddedWord, part)
+        }
+        for (end in listOf(". ", "? ", ", ", ") ", "! ", ": ")) {
+            setText("")
+            lastAddedWord = ""
+            chainInput("www.example.com$end")
+            assertEquals("www.example.com$end", text)
+            assertEquals("www.example.com", lastAddedWord)
+        }
+    }
+
+    @Test fun anAutocorrectionBeforeTheSlashesIsTakenBackOnlyIfALinkRemains() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        chainInput("http")
+        getAutocorrectedWithSeparatorAfter("HTTP", "http", ':')
+        assertEquals("HTTP:", text)
+        input('/')
+        input('/'.code, changesTextBefore = true)
+        assertEquals("http://", text)
+        assertEquals("http://", composingText)
+
+        setText("")
+        chainInput("htp")
+        getAutocorrectedWithSeparatorAfter("http", "htp", ':')
+        chainInput("//a")
+        assertEquals("http://a", text)
+        assertEquals("http://a", composingText)
+    }
+
+    @Test fun theWordsBeforeAnAutomaticSpaceAreForgotten() {
+        repeat(3) {
+            glideTypingInput("word")
+            chainInput("next.")
+            chainInput("one")
+        }
+        val words = InputLogic::class.java.getDeclaredField("mWordsSinceSpace").apply { isAccessible = true }.get(inputLogic) as List<*>
+        assertTrue(words.size <= 2, "$text: ${words.size} words")
+    }
+
+    @Test fun comingBackToALinkSelectsAllOfIt() {
+        val link = "https://www.example.com/a-b?c=d"
+        setText("an $link. Next")
+        for (i in 1..link.length) {
+            setCursorPosition(3 + i)
+            assertEquals(link, composingText, "cursor after $i characters")
+        }
+        for (i in 1..link.length) {
+            setCursorPosition(0)
+            setCursorPosition(3 + i)
+            // between the ":" and the two "/" the cursor touches no word
+            assertEquals(if (i in 6..7) "" else link, composingText, "cursor after $i characters")
+        }
+        setText("")
+        chainInput("$link ")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals(link, composingText)
+    }
+
+    @Test fun withoutItsStartALinkIsSplitAgain() {
+        chainInput("http://")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("http:/", text)
+        assertEquals("", composingText)
+        input('/')
+        assertEquals("http://", composingText)
+
+        setText("")
+        chainInput("www.e")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("www.", composingText)
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("www", composingText)
+        input(' ')
+        assertEquals("www ", text)
+    }
+
+    @Test fun aKeyWithMoreThanOneCharacterStartsALink() {
+        for (start in listOf("www.", "https://")) {
+            setText("")
+            chainInput("an ")
+            input(start)
+            chainInput("example")
+            input(".com")
+            assertEquals("an ${start}example.com", text)
+            assertEquals("${start}example.com", composingText)
+        }
+    }
+
+    @Test fun aCursorThatMovedAndCameBackDoublesNoText() {
+        for ((before, after) in listOf("mail" to "@ex", "Hallo example" to ".com", "Hallo www" to ".ex", "na gut.de" to "nn ", "max" to " so")) {
+            for (steps in 1..3) {
+                val field = RealField()
+                field.type(before)
+                field.act { swipeSpaceBar(-steps) }
+                field.act { swipeSpaceBar(steps) }
+                field.type(after)
+                assertEquals(before + after, field.text)
+                assertEquals(field.text, connection.getTextBeforeCursor(100, 0).toString())
+                assertEquals(field.cursor, connection.expectedSelectionStart)
+                field.close()
+            }
+        }
+        // the user touches the word instead of the space bar, and the words with an "@" are not resumed then
+        for (urlDetection in listOf(false, true)) {
+            latinIME.prefs().edit { putBoolean(Settings.PREF_URL_DETECTION, urlDetection) }
+            for (word in listOf("mail", "@abc", "@a.b@c", "www..")) {
+                val field = RealField()
+                field.type(word)
+                field.moveCursor(word.length - 1)
+                handleMessages()
+                field.moveCursor(word.length)
+                handleMessages()
+                field.type("de")
+                assertEquals("${word}de", field.text)
+                field.close()
+            }
+        }
+        val field = RealField()
+        field.type("mail")
+        field.moveCursor(2)
+        field.moveCursor(4)
+        field.type("@ex")
+        assertEquals("mail@ex", field.text)
+        field.close()
+    }
+
+    @Test fun aLateCorrectionDoesNotMoveTheCursor() {
+        currentInputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+        val field = RealField()
+        field.type("wrod")
+        field.act { swipeSpaceBar(-2) }
+        val typed = SuggestedWordInfo("wrod", "", 0, 0, null, 0, 0)
+        val corrected = SuggestedWordInfo("word", "", 0, 0, null, 0, 0)
+        inputLogic.setSuggestedWords(SuggestedWords(ArrayList(listOf(typed, corrected)), null, typed, false, true, false, 0, 0))
+        assertEquals(2, field.cursor)
+        field.type("a")
+        assertEquals("wraod", field.text)
+        field.close()
+    }
+
+    @Test fun aTextThatTheAppChangedIsNotDoubled() {
+        val field = RealField()
+        field.type("Hallo example.c")
+        field.changeText("Hallo exam.c") // without a report to the keyboard
+        field.type("om")
+        assertEquals("Hallo exam.com", field.text)
+        field.close()
+
+        val shorter = RealField()
+        shorter.type("mail")
+        shorter.changeText("m")
+        shorter.act { swipeSpaceBar(-1) }
+        assertEquals("m", connection.getTextBeforeCursor(100, 0).toString())
+        shorter.close()
+    }
+
+    @Test fun anEmptyTextAfterAnAddressChangesNothing() {
+        val field = RealField()
+        field.type("max@example.com")
+        field.act { latinIME.onTextInput("") } // a key without a text, or an empty format for the time
+        assertEquals("max@example.com", field.text)
+        field.type(" so")
+        assertEquals("max@example.com so", field.text)
+        field.close()
+    }
+
+    @Test fun aLateFieldKeepsTheOrderOfTheLetters() {
+        for (typed in listOf("l.e@ax", "an max.muster@so.de ", "www.example.com/a so", "gut.denn ", "http://a.de ")) {
+            val slow = RealField(wrap = ::oneCallBehind)
+            slow.type(typed)
+            assertEquals(typed, slow.text)
+            slow.close()
+            val fast = RealField(wrap = ::oneCallBehind) // before the field reports a new cursor position
+            for (char in typed) latinIME.onEvent(Event.createEventForCodePointFromUnknownSource(char.code))
+            assertEquals(typed, fast.text)
+            fast.close()
+        }
+        val field = RealField(wrap = ::oneCallBehind)
+        field.type("l.ex")
+        field.act { pressDelete() }
+        field.type("@ax")
+        assertEquals("l.e@ax", field.text)
+        field.close()
+    }
+
+    @Test fun aBackspaceIntoATakenBackWordForgetsItsOldText() {
+        fun typeAfterPick(typed: String, steps: List<String>): String {
+            val field = RealField()
+            field.type(typed)
+            field.act { latinIME.pickSuggestionManually(SuggestedWordInfo(typed + "zz", "", 0, 0, null, 0, 0)) }
+            for (step in steps) when (step) {
+                "DEL" -> field.act { pressDelete() }
+                ".com" -> field.act { latinIME.onTextInput(step) }
+                else -> field.type(step)
+            }
+            return field.text.also { field.close() }
+        }
+        latinIME.prefs().edit { putBoolean(Settings.PREF_AUTOSPACE_AFTER_SUGGESTION, false) }
+        currentInputType = InputType.TYPE_CLASS_TEXT
+        assertEquals("oz.c", typeAfterPick("o", listOf("@", "DEL", "DEL", ".com", "DEL", "DEL")))
+        assertEquals("o.den", typeAfterPick("o", listOf("@", "DEL", "DEL", "DEL", ".den")))
+        assertEquals("oza.den", typeAfterPick("o", listOf("@", "DEL", "DEL", "a.den")))
+        assertEquals("oza.c", typeAfterPick("o", listOf("@", "DEL", "DEL", "a", ".com", "DEL", "DEL")))
+        assertEquals("ozz.c", typeAfterPick("o", listOf("@", "DEL", ".com", "DEL", "DEL"))) // nothing of the word is deleted
+    }
+
+    @Test fun aPickedSuggestionStaysInAnAddress() {
+        chainInput("lein")
+        pickSuggestion("leinss")
+        input(".com")
+        assertEquals("leinss.com", text)
+        assertEquals("leinss.com", composingText)
+
+        latinIME.prefs().edit { putBoolean(Settings.PREF_AUTOSPACE_AFTER_SUGGESTION, false) }
+        setText("")
+        chainInput("must")
+        pickSuggestion("muster")
+        input('@')
+        assertEquals("muster@", text)
+        setText("")
+        chainInput("must")
+        pickSuggestion("muster")
+        chainInput(".de")
+        assertEquals("muster.de", text)
+        assertEquals("muster.de", composingText)
+
+        // a correction before a picked word is still taken back
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        setText("")
+        chainInput("max")
+        getAutocorrectedWithSeparatorAfter("Max", "max", '.')
+        chainInput("must")
+        pickSuggestion("muster")
+        input('@'.code, changesTextBefore = true)
+        assertEquals("max.muster@", text)
+    }
+
+    @Test fun anAutocorrectionComesBackAfterABackspace() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        chainInput("na gzt")
+        getAutocorrectedWithSeparatorAfter("gut", "gzt", '.')
+        input('d')
+        input('e'.code, changesTextBefore = true)
+        assertEquals("na gzt.de", text)
+        lastAddedWord = ""
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("na gut.d", text)
+        assertEquals("d", composingText)
+        assertEquals("gut", lastAddedWord)
+        assertFalse(composer.isResumed)
+        chainInput("ann ")
+        assertEquals("na gut.dann ", text)
+
+        setText("")
+        chainInput("max")
+        getAutocorrectedWithSeparatorAfter("Max", "max", '.')
+        chainInput("muster")
+        input('@'.code, changesTextBefore = true)
+        assertEquals("max.muster@", text)
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("Max.muster", text)
+        assertEquals("muster", composingText)
+        input('@'.code, changesTextBefore = true)
+        assertEquals("max.muster@", text)
+
+        setText("")
+        chainInput("http")
+        getAutocorrectedWithSeparatorAfter("HTTP", "http", ':')
+        input('/')
+        input('/'.code, changesTextBefore = true)
+        assertEquals("http://", text)
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("HTTP:/", text)
+        assertEquals("", composingText)
+    }
+
+    @Test fun aFieldThatRefusesTheAtSignKeepsTheWord() {
+        val onlyLetters = InputFilter { source, start, end, _, _, _ -> if (source.substring(start, end).all { it.isLetterOrDigit() || it == ' ' }) null else "" }
+        val field = RealField(onlyLetters)
+        field.type("an max")
+        field.type("@")
+        assertEquals("an max", field.text)
+        field.type("a so")
+        assertEquals("an maxa so", field.text)
+        field.close()
+
+        val noAtSign = RealField(InputFilter { source, start, end, _, _, _ -> if ('@' in source.substring(start, end)) "" else null })
+        noAtSign.type("an max.muster@so")
+        assertEquals("an max.musterso", noAtSign.text) // also what was committed before
+        noAtSign.close()
+
+        for ((typed, kept) in listOf("@n@" to "n", "an @n@ so" to "an n so", "@max.muster@so" to "max.musterso")) {
+            val again = RealField(InputFilter { source, start, end, _, _, _ -> if ('@' in source.substring(start, end)) "" else null })
+            again.type(typed)
+            assertEquals(kept, again.text, typed)
+            again.close()
+        }
+
+        val removesAtSign = RealField(InputFilter { source, start, end, _, _, _ ->
+            source.substring(start, end).let { if ('@' in it) it.replace("@", "") else null }
+        })
+        removesAtSign.type("an max@so ")
+        assertEquals("an maxso ", removesAtSign.text)
+        removesAtSign.close()
+
+        // the next field starts with the same text
+        val refused = RealField(InputFilter { source, start, end, _, _, _ -> source.substring(start, end).let { if ('@' in it) it.replace("@", "") else null } })
+        refused.type("max@")
+        refused.close()
+        val next = RealField(text = "max")
+        next.type("s")
+        assertEquals("maxs", next.text)
+        assertEquals("maxs", composer.typedWord)
+        next.close()
+
+        val upperCase = RealField(InputFilter.AllCaps())
+        upperCase.type("max@so.de max.muster@so ")
+        assertEquals("MAX@SO.DE MAX.MUSTER@SO ", upperCase.text)
+        upperCase.close()
+
+        val withoutAnswers = RealField(wrap = {
+            object : InputConnectionWrapper(it, false) { override fun getTextBeforeCursor(n: Int, flags: Int) = "" }
+        })
+        withoutAnswers.type("max@so ")
+        assertEquals("max@so ", withoutAnswers.text)
+        withoutAnswers.close()
+    }
+
+    @Test fun anOldWordAfterADomainIsNotCorrected() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        setText("foo.de")
+        setCursorPosition(6)
+        input('n')
+        assertEquals("den", composingText)
+        assertTrue(composer.isResumed)
+        setText("")
+        chainInput("foo.den")
+        assertEquals("den", composingText)
+        assertFalse(composer.isResumed)
+    }
+
+    @Test fun aLinkOrAnAddressWithASecretIsNotLearned() {
+        val login = "user:hunter2"
+        for (secret in listOf(
+            "https://example.com/reset?token=abc", "https://example.com/a#abc", "https://$login@example.com", "example.com/?a=b",
+            "www.example.com?a", "postgres://$login@example.com", "smb://hunter2@example.com", "$login@example.com",
+        )) {
+            setText("")
+            learnedWords.clear()
+            chainInput("an $secret ")
+            assertEquals("an $secret ", text)
+            assertEquals(listOf("an"), learnedWords - setOf("postgres", "smb", "user"), secret)
+        }
+        // only the domain of a link
+        for ((link, learned) in listOf(
+            "https://www.example.com/a/b" to "www.example.com", "http://example.com:8080" to "example.com",
+            "example.com/d/abc" to "example.com", "www.example.com" to "www.example.com", "max@example.com" to "max@example.com",
+            "(max@example.com" to "max@example.com",
+        )) {
+            setText("")
+            chainInput("$link ")
+            assertEquals(learned, lastAddedWord)
+            unlearnedWords.clear()
+            functionalKeyPress(KeyCode.DELETE)
+            assertTrue(learned in unlearnedWords, "$link: $unlearnedWords")
+        }
+        // a comma or a "*" ends the link, but what follows can still be a part of it
+        for (link in listOf("https://example.com/?k=ab", "www.example.com/ab", "example.com/ab", "example.com", "ftp://example.com/ab")) {
+            for (separator in ",*;)") {
+                setText("")
+                learnedWords.clear()
+                chainInput("an $link${separator}hunter ")
+                assertEquals("an $link${separator}hunter ", text)
+                assertFalse("hunter" in learnedWords, "$link$separator: $learnedWords")
+                chainInput("so ")
+                assertEquals("so", learnedWords.last())
+            }
+        }
+        setText("")
+        learnedWords.clear()
+        chainInput("und/oder,dann max@example.com,anna ")
+        assertEquals(listOf("und", "oder", "dann", "max@example.com", "anna"), learnedWords)
+        // a word that gets a letter inside is learned when the cursor moves away
+        for ((text, learned) in listOf("https://example.com/?k=ab,huner" to "", "example.com*huner" to "", "an huner" to "hunter", "example.com huner" to "hunter")) {
+            val field = RealField()
+            field.type(text)
+            field.moveCursor(text.length - 2)
+            handleMessages()
+            lastAddedWord = ""
+            field.type("t")
+            assertTrue(field.text.endsWith("hunter"), field.text)
+            field.moveCursor(0)
+            assertEquals(learned, lastAddedWord, text)
+            field.close()
+        }
+        // in fields and with settings that keep more in one word
+        currentInputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        for (typed in listOf("localhost:3000/reset?token=abc", "ftp://$login@example.com", "example.com/reset?token=abc")) {
+            setText("")
+            learnedWords.clear()
+            chainInput("$typed ")
+            assertEquals(listOf(), learnedWords - setOf("ftp"), typed)
+        }
+        setInputType(InputType.TYPE_CLASS_TEXT)
+        latinIME.prefs().edit { putBoolean(Settings.PREF_URL_DETECTION, true) }
+        for (typed in listOf("ftp://$login@example.com", "example.com/reset?token=abc")) {
+            setText("")
+            learnedWords.clear()
+            chainInput("$typed ")
+            assertEquals(listOf(), learnedWords - setOf("ftp", "example"), typed)
+        }
+    }
+
+    // --- random typing into a real text field ---
+
+    /**
+     * Types random keys, moves the cursor and picks suggestions, and compares the field with a plain string
+     * after each step. A correction only changes the case here, so nothing else may differ.
+     * TOBIBOARD_RANDOM_SECONDS sets how long it runs, TOBIBOARD_RANDOM_SEED the first seed.
+     */
+    @Test fun randomTypingLosesAndDoublesNothing() {
+        ShadowLog.stream = null
+        val seconds = System.getenv("TOBIBOARD_RANDOM_SECONDS")?.toLong()
+        val end = System.nanoTime() + (seconds ?: 0) * 1_000_000_000
+        val firstSeed = System.getenv("TOBIBOARD_RANDOM_SEED")?.toInt() ?: 0
+        var seed = firstSeed
+        val found = linkedMapOf<String, String>()
+        while (if (seconds == null) seed - firstSeed < 3000 else System.nanoTime() < end) {
+            val random = Random(seed++)
+            val setup = RandomSetup(random)
+            var steps = randomSteps(random)
+            // in a late field a word that is taken up again is read from the older text, so only type there
+            if (setup.isLate) steps = steps.filter { it.length == 1 }
+            var fault = typeRandomSteps(setup, steps) ?: continue
+            // drop all steps that the fault does not need
+            var i = 0
+            while (i < steps.size) {
+                val fewer = steps.filterIndexed { index, _ -> index != i }
+                val sameFault = typeRandomSteps(setup, fewer)
+                if (sameFault == null) ++i
+                else {
+                    steps = fewer
+                    fault = sameFault
+                }
+            }
+            found.putIfAbsent(steps.joinToString(" "), "$setup: $fault")
+        }
+        val count = seed - firstSeed
+        println("random typing: $count sequences, ${found.size} different faults")
+        assertTrue(found.isEmpty(), found.entries.take(40).joinToString("\n", "$count sequences, ${found.size} faults\n") { "${it.key}   ${it.value}" })
+    }
+
+    private class RandomSetup(random: Random) {
+        val inputType = listOf(
+            InputType.TYPE_CLASS_TEXT, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT, noSuggestionsField,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
+        ).random(random)
+        val autospaceAfterSuggestion = random.nextBoolean()
+        val urlDetection = random.nextInt(6) == 0
+        val typesFast = random.nextBoolean() // delayed messages of the keyboard come after some more keys
+        val isLate = random.nextInt(6) == 0
+        override fun toString() = "[type ${inputType.toString(16)}, autospace $autospaceAfterSuggestion, url $urlDetection, fast $typesFast, late $isLate]"
+    }
+
+    private fun randomSteps(random: Random): List<String> {
+        val parts = listOf("mail", "example", "max", "www", "http://", ".de", ".xyz", "so", "nn", "gut.de")
+        val steps = mutableListOf<String>()
+        while (steps.size < 14) when (random.nextInt(12)) {
+            0, 1, 2 -> parts.random(random).forEach { steps += it.toString() }
+            3 -> steps += "abcdemno3".random(random).toString()
+            4 -> steps += "@"
+            5 -> steps += "."
+            6 -> steps += listOf("/", " ", " ").random(random)
+            7 -> repeat(random.nextInt(1, 4)) { steps += "DEL" }
+            8 -> random.nextInt(1, 4).let { count -> // go back to where the cursor was in half of the cases
+                val move = listOf("", "", "TAP_").random(random) // by a swipe on the space bar or a tap into the field
+                steps += "${move}LEFT$count"
+                if (random.nextBoolean()) steps += "${move}RIGHT$count"
+            }
+            9 -> steps += "PICK"
+            10 -> steps += "CORRECT"
+            11 -> steps += ".com"
+        }
+        return steps
+    }
+
+    /** @return what is wrong, or null */
+    private fun typeRandomSteps(setup: RandomSetup, steps: List<String>): String? {
+        latinIME.prefs().edit {
+            putBoolean(Settings.PREF_AUTOSPACE_AFTER_SUGGESTION, setup.autospaceAfterSuggestion)
+            putBoolean(Settings.PREF_URL_DETECTION, setup.urlDetection)
+            putBoolean(Settings.PREF_BACKSPACE_REVERTS_AUTOCORRECT, false)
+            putBoolean(Settings.PREF_KEY_USE_DOUBLE_SPACE_PERIOD, false)
+        }
+        dictionaryWords = setOf("so")
+        currentInputType = setup.inputType
+        val field = if (setup.isLate) RealField(wrap = ::oneCallBehind) else RealField()
+        try {
+            var before = ""
+            var after = ""
+            var mayInsertSpace = false
+            for ((index, step) in steps.withIndex()) {
+                if (!setup.typesFast) handleMessages()
+                var keepsSpace = false
+                val fault = try {
+                    when {
+                        step == "DEL" -> {
+                            field.act { pressDelete() }
+                            before = before.dropLast(1)
+                        }
+                        "LEFT" in step || "RIGHT" in step -> {
+                            val left = "LEFT" in step
+                            val count = step.last().digitToInt().coerceAtMost(if (left) before.length else after.length)
+                            if (count == 0) continue
+                            val text = before + after
+                            val cursor = before.length + if (left) -count else count
+                            if (step.startsWith("TAP")) field.moveCursor(cursor) else field.act { swipeSpaceBar(cursor - before.length) }
+                            before = text.take(cursor)
+                            after = text.drop(cursor)
+                        }
+                        step == "PICK" -> {
+                            if (!composer.isComposingWord) continue
+                            val start = field.composingStart
+                            val word = field.text.substring(start, field.composingEnd) + "zz"
+                            after = field.text.drop(field.composingEnd)
+                            before = before.take(start) + word
+                            field.act { latinIME.pickSuggestionManually(SuggestedWordInfo(word, "", 0, 0, null, 0, 0)) }
+                        }
+                        step == "CORRECT" -> {
+                            if (!composer.isComposingWord || composer.isResumed || !settingsValues.mAutoCorrectEnabled
+                                || looksLikeAddress(composer.typedWord)) continue
+                            val typed = SuggestedWordInfo(composer.typedWord, "", 0, 0, null, 0, 0)
+                            val corrected = SuggestedWordInfo(composer.typedWord.uppercase(), "", 0, 0, null, 0, 0)
+                            inputLogic.setSuggestedWords(SuggestedWords(ArrayList(listOf(typed, corrected)), null, typed, false, true, false, 0, 0))
+                        }
+                        else -> {
+                            field.act { if (step.length == 1) latinIME.onEvent(Event.createEventForCodePointFromUnknownSource(step[0].code)) else latinIME.onTextInput(step) }
+                            // the automatic space after a picked word comes before the next word, also after a "."
+                            if (mayInsertSpace && field.text.equals("$before $step$after", true)) before += " "
+                            else if (step == ".") keepsSpace = mayInsertSpace
+                            // the ".com" key adds no second "."
+                            before += if (step == ".com" && before.endsWith('.')) "com" else step
+                        }
+                    }
+                    if (step != "CORRECT") mayInsertSpace = keepsSpace || (step == "PICK" && setup.autospaceAfterSuggestion)
+                    when {
+                        !field.text.equals(before + after, true) -> "'${field.text}' instead of '$before$after'"
+                        field.cursor != before.length -> "cursor ${field.cursor} instead of ${before.length} in '${field.text}'"
+                        else -> null
+                    }
+                } catch (e: Throwable) {
+                    e.toString()
+                }
+                if (fault != null) return "after ${steps.take(index + 1).joinToString(" ")}: $fault"
+            }
+            return null
+        } finally {
+            field.close()
+        }
+    }
+
+    private fun swipeSpaceBar(steps: Int) {
+        val listener = LatinIME::class.java.getDeclaredField("mKeyboardActionListener").apply { isAccessible = true }.get(latinIME)
+        (listener as KeyboardActionListener).onHorizontalSpaceSwipe(steps)
+    }
+
+    private fun pressDelete() =
+        latinIME.onEvent(Event.createSoftwareKeypressEvent(Event.NOT_A_CODE_POINT, KeyCode.DELETE, 0, Constants.NOT_A_COORDINATE, Constants.NOT_A_COORDINATE, false))
+
+    /** a field that answers with the text and the cursor from before the last change */
+    private fun oneCallBehind(connection: InputConnection) = object : InputConnectionWrapper(connection, false) {
+        private var text: CharSequence = ""
+        private var extracted: ExtractedText? = null
+        private fun <T> change(action: () -> T): T {
+            text = super.getTextBeforeCursor(5000, 0) ?: ""
+            extracted = super.getExtractedText(ExtractedTextRequest(), 0)
+            return action()
+        }
+        override fun commitText(text: CharSequence?, newCursorPosition: Int) = change { super.commitText(text, newCursorPosition) }
+        override fun setComposingText(text: CharSequence?, newCursorPosition: Int) = change { super.setComposingText(text, newCursorPosition) }
+        override fun deleteSurroundingText(before: Int, after: Int) = change { super.deleteSurroundingText(before, after) }
+        override fun getTextBeforeCursor(n: Int, flags: Int) = text.takeLast(n)
+        override fun getExtractedText(request: ExtractedTextRequest?, flags: Int) = extracted
+    }
+
+    /** An EditText with the connection that Android makes for it. Replaces the simulated field until [close]. */
+    private inner class RealField(vararg filters: InputFilter, text: String = "", wrap: (InputConnection) -> InputConnection = { it }) {
+        private val view = EditText(latinIME).apply { this.filters = filters }
+        val text get() = view.text.toString()
+        val cursor get() = view.selectionStart
+        val composingStart get() = BaseInputConnection.getComposingSpanStart(view.text)
+        val composingEnd get() = BaseInputConnection.getComposingSpanEnd(view.text)
+
+        init {
+            messages.clear()
+            delayedMessages.clear()
+            view.setText(text)
+            view.setSelection(text.length)
+            realConnection = wrap(view.onCreateInputConnection(EditorInfo()))
+            val ei = EditorInfo()
+            ei.inputType = currentInputType
+            latinIME.mHandler.onStartInput(ei, false)
+            latinIME.mHandler.onStartInputView(ei, false)
+            handleMessages()
+        }
+
+        /** runs [action] and reports the new cursor position, as the text field does */
+        fun act(action: () -> Unit) {
+            val old = cursor
+            action()
+            handleMessages(false)
+            latinIME.onUpdateSelection(old, old, cursor, cursor, composingStart, composingEnd)
+            handleMessages(false)
+        }
+
+        fun moveCursor(position: Int) {
+            val old = cursor
+            view.setSelection(position)
+            latinIME.onUpdateSelection(old, old, cursor, cursor, composingStart, composingEnd)
+            handleMessages(false)
+        }
+
+        fun changeText(newText: String) = view.setText(newText).also { view.setSelection(newText.length) }
+
+        fun type(text: String) = text.forEach { act { latinIME.onEvent(Event.createEventForCodePointFromUnknownSource(it.code)) } }
+
+        fun close() {
+            messages.clear()
+            delayedMessages.clear()
+            realConnection = null
+        }
+    }
+
+    // --- text fix and dictation ---
+
+    @Test fun aTextFixReplacesTheWholeFieldWhileAWordIsComposing() {
+        val field = RealField()
+        field.type("Hallo Wlt")
+        assertEquals("Wlt", composer.typedWord)
+        setPrivateField("mPendingTextFixOriginal", "Hallo Wlt")
+        setPrivateField("mPendingTextFixProposed", "Hallo Welt")
+        setPrivateField("mPendingTextFixWholeField", true)
+        field.act { callPrivateMethod("commitTextFixReplacement") }
+        assertEquals("Hallo Welt", field.text)
+        field.type(" so")
+        assertEquals("Hallo Welt so", field.text)
+        field.close()
+    }
+
+    @Test fun undoRemovesADictationThatEndsInAWord() {
+        for ((before, restored) in listOf("so " to "", "" to "", "so " to "drei")) {
+            val field = RealField()
+            field.type(before)
+            field.act { latinIME.onTextInput("eins zwei") }
+            handleMessages()
+            assertEquals("zwei", composer.typedWord) // it can be corrected, like any word before the cursor
+            setPrivateField("mUndoInserted", "eins zwei")
+            setPrivateField("mUndoRestore", restored)
+            field.act { callPrivateMethod("performUndo") }
+            assertEquals(before + restored, field.text)
+            field.type("a")
+            assertEquals(before + restored + "a", field.text)
+            field.close()
+        }
+    }
+
+    private fun setPrivateField(name: String, value: Any) =
+        LatinIME::class.java.getDeclaredField(name).apply { isAccessible = true }.set(latinIME, value)
+
+    private fun callPrivateMethod(name: String) {
+        LatinIME::class.java.getDeclaredMethod(name).apply { isAccessible = true }.invoke(latinIME)
+    }
+
+    // --- a field that asks for no suggestions ---
+
+    @Test fun aFieldThatAsksForNoSuggestionsShowsThemByDefault() {
+        setInputType(noSuggestionsField)
+        assertTrue(settingsValues.isSuggestionsEnabledPerUserSettings)
+        chainInput("hello")
+        assertEquals("hello", text)
+        assertEquals("hello", composingText)
+
+        val withoutSuggestions = listOf(
+            InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS, // a page in a browser
+            InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+        )
+        for (variation in withoutSuggestions) {
+            setText("")
+            setInputType(noSuggestionsField or variation)
+            assertFalse(settingsValues.needsToLookupSuggestions(), "variation $variation")
+            chainInput("hello")
+            assertEquals("hello", text)
+            assertEquals("", composingText)
+        }
+        // a page that does not ask for it has suggestions as before
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT)
+        assertTrue(settingsValues.isSuggestionsEnabledPerUserSettings)
+    }
+
+    @Test fun suggestionsThatWereSwitchedOffByHandStayOff() {
+        latinIME.prefs().edit { putBoolean(Settings.PREF_ALWAYS_SHOW_SUGGESTIONS, false) }
+        setInputType(noSuggestionsField)
+        assertFalse(settingsValues.needsToLookupSuggestions())
+        chainInput("hello")
+        assertEquals("hello", text)
+        assertEquals("", composingText)
+        setInputType(InputType.TYPE_CLASS_TEXT)
+        assertTrue(settingsValues.needsToLookupSuggestions())
+    }
+
+    @Test fun nothingIsLearnedInAFieldThatAsksForNoSuggestions() {
+        setInputType(noSuggestionsField)
+        chainInput("tobi42 hello, ")
+        assertEquals("tobi42 hello, ", text)
+        pickSuggestion("example")
+        input(' ')
+        glideTypingInput("glide")
+        input(' ')
+        input(0x1F36D) // an emoji after a word is learned as the next word
+        assertEquals("", lastAddedWord)
+        // a word that is changed after the cursor moved to it is learned when the cursor leaves it
+        setText("hello you")
+        setCursorPosition(5)
+        input('w')
+        setCursorPosition(0)
+        assertEquals("", lastAddedWord)
+
+        setText("")
+        setInputType(InputType.TYPE_CLASS_TEXT)
+        chainInput("hello ")
+        assertEquals("hello", lastAddedWord)
+    }
+
+    @Test fun nothingIsCorrectedInAFieldThatAsksForNoSuggestions() {
+        for (moreAutoCorrection in listOf(false, true)) {
+            latinIME.prefs().edit {
+                putBoolean(Settings.PREF_AUTO_CORRECTION, true)
+                putBoolean(Settings.PREF_MORE_AUTO_CORRECTION, moreAutoCorrection)
+            }
+            for (flag in listOf(0, InputType.TYPE_TEXT_FLAG_MULTI_LINE, InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)) {
+                setText("")
+                setInputType(noSuggestionsField or flag)
+                assertFalse(settingsValues.mAutoCorrectEnabled, "flag $flag, more auto-correction $moreAutoCorrection")
+                chainInput("hullo")
+                getAutocorrectedWithSpaceAfter("hello", "hullo")
+                assertEquals("hullo ", text)
+            }
+            setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+            assertTrue(settingsValues.mAutoCorrectEnabled)
+        }
+    }
+
+    @Test fun aFieldThatLosesTheComposingTextGetsNoSuggestionsAnyMore() {
+        setInputType(noSuggestionsField)
+        losesComposingText = true
+        latinIME.onEvent(Event.createEventForCodePointFromUnknownSource('h'.code))
+        handleMessages()
+        assertTrue(settingsValues.needsToLookupSuggestions()) // the field may only be late
+        assertEquals("", text)
+
+        latinIME.onEvent(Event.createEventForCodePointFromUnknownSource('e'.code)) // brings the lost letter back
+        handleMessages()
+        assertEquals("he", text)
+        chainInput("llo you")
+        assertFalse(settingsValues.needsToLookupSuggestions())
+        assertFalse(settingsValues.isSuggestionsEnabledPerUserSettings)
+        assertEquals("hello you", text)
+        assertEquals("", composingText)
+        functionalKeyPress(KeyCode.DELETE)
+        input(".com")
+        assertEquals("hello yo.com", text)
+        restartInput() // for example after a rotation
+        chainInput("a")
+        assertEquals("", composingText)
+
+        losesComposingText = false
+        setText("") // another field
+        chainInput("hello")
+        assertEquals("hello", composingText)
+
+        setText("")
+        setInputType(InputType.TYPE_CLASS_TEXT) // did not ask for no suggestions
+        losesComposingText = true
+        latinIME.onEvent(Event.createEventForCodePointFromUnknownSource('h'.code))
+        handleMessages()
+        latinIME.onEvent(Event.createEventForCodePointFromUnknownSource('i'.code))
+        handleMessages()
+        assertTrue(settingsValues.needsToLookupSuggestions())
+        assertTrue(settingsValues.isSuggestionsEnabledPerUserSettings)
+    }
+
+    @Test fun aLateFieldKeepsItsSuggestions() {
+        setInputType(noSuggestionsField)
+        for (word in listOf("hello", "you", "there")) {
+            lateTextReads = 1 // the check right after the first letter still gets the old text
+            chainInput(word)
+            assertTrue(settingsValues.needsToLookupSuggestions())
+            input(' ')
+        }
+        assertEquals("hello you there ", text)
+        chainInput("again")
+        assertEquals("again", composingText)
+    }
+
+    @Test fun aFieldThatChangesTheComposingTextDoublesNothing() {
+        currentInputType = noSuggestionsField
+        val field = RealField(wrap = {
+            object : InputConnectionWrapper(it, false) {
+                override fun setComposingText(text: CharSequence, newCursorPosition: Int) = super.commitText(text.toString().uppercase(), newCursorPosition)
+            }
+        })
+        // fast, before the field reports a new cursor position
+        for (char in "hello you") latinIME.onEvent(Event.createEventForCodePointFromUnknownSource(char.code))
+        assertEquals("Hello you", field.text)
+        field.close()
+    }
+
+    @Test fun aVeryLateFieldDoublesNothing() {
+        setInputType(noSuggestionsField)
+        lateTextReads = 2 // also the check at the next key gets the old text
+        latinIME.onEvent(Event.createEventForCodePointFromUnknownSource('h'.code))
+        handleMessages()
+        chainInput("ello")
+        assertEquals("hello", text)
+    }
+
+    @Test fun noCapitalLetterInsideAnAddress() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
+        chainInput("max.muster@example.")
+        assertEquals(0, inputLogic.getCurrentAutoCapsState(settingsValues))
+        chainInput("com")
+        assertEquals(0, inputLogic.getCurrentAutoCapsState(settingsValues))
     }
 
     @Test fun urlDetectionThings() {
@@ -441,9 +1881,15 @@ class InputLogicTest {
         }
     }
 
-    @Test fun `don't select whole thing as composing word if URL detection disabled`() {
+    @Test fun `select only a link with its start as composing word if URL detection disabled`() {
         setText("http://example.com")
         setCursorPosition(13) // between l and e
+        assertEquals("http://example.com", composingText)
+        setText("bla.example.com")
+        setCursorPosition(10)
+        assertEquals("bla.example.com", composingText)
+        setText("bla.example.txt")
+        setCursorPosition(10)
         assertEquals("example", composingText)
     }
 
@@ -509,11 +1955,14 @@ class InputLogicTest {
     @Test fun `intermediate commits in text field without protocol`() {
         chainInput("bla.")
         assertEquals("bla", lastAddedWord)
-        chainInput("com/")
-        assertEquals("com", lastAddedWord)
+        chainInput("txt/")
+        assertEquals("txt", lastAddedWord)
         chainInput("img.jpg")
         assertEquals("img", lastAddedWord)
         assertEquals("jpg", composingText)
+        setText("")
+        chainInput("bla.com/img.jpg") // a domain, so this is a link
+        assertEquals("bla.com/img.jpg", composingText)
     }
 
     @Test fun `intermediate commit in text field without protocol and with URL detection`() {
@@ -533,9 +1982,9 @@ class InputLogicTest {
     @Test fun `no intermediate commit in URL field with protocol`() {
         setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         chainInput("http://bla.com/img.jpg")
-        assertEquals("http", lastAddedWord) // todo: somehow avoid?
+        assertEquals("", lastAddedWord)
         assertEquals("http://bla.com/img.jpg", text)
-        assertEquals("bla.com/img.jpg", composingText)
+        assertEquals("http://bla.com/img.jpg", composingText)
     }
 
     @Test fun `no intermediate commit in URL field with protocol and URL detection`() {
@@ -832,11 +2281,17 @@ class InputLogicTest {
     fun reset() {
         // reset input connection & facilitator
         currentScript = ScriptUtils.SCRIPT_LATIN
+        realConnection = null
         text = ""
         batchEdit = 0
         currentInputType = InputType.TYPE_CLASS_TEXT
         lastAddedWord = ""
+        learnedWords.clear()
+        unlearnedWords.clear()
+        dictionaryWords = setOf()
         failingTextReads = 0
+        losesComposingText = false
+        lateTextReads = 0
 
         // reset settings
         latinIME.prefs().edit { clear() }
@@ -848,7 +2303,7 @@ class InputLogicTest {
 
     private fun input(char: Char) = input(char.code)
 
-    private fun input(codePoint: Int) {
+    private fun input(codePoint: Int, changesTextBefore: Boolean = false) {
         require(codePoint > 0) { "not a codePoint: $codePoint" }
         val oldBefore = textBeforeCursor
         val oldAfter = textAfterCursor
@@ -862,6 +2317,7 @@ class InputLogicTest {
         if (!latinIME.prefs().getString(Settings.PREF_SELECTED_SUBTYPE, "")!!.contains("CombiningRules") // check fails if combiner merges symbols
             && !(codePoint == Constants.CODE_SPACE && oldBefore.lastOrNull() == ' ') // check fails when 2 spaces are converted into a period
             && !latinIME.mInputLogic.mSuggestedWords.mWillAutoCorrect // autocorrect obviously creates inconsistencies
+            && !changesTextBefore
             ) {
             if (phantomSpaceToInsert.isEmpty())
                 assertEquals(oldBefore + insert, textBeforeCursor)
@@ -962,6 +2418,40 @@ class InputLogicTest {
         checkConnectionConsistency()
     }
 
+    private fun startDictation(state: VoiceInputManager.State = VoiceInputManager.State.RECORDING): VoiceInputManager {
+        val voice = LatinIME::class.java.getDeclaredField("mVoiceInputManager").apply { isAccessible = true }.get(latinIME) as VoiceInputManager
+        voice.onRecorderStarted()
+        if (state != VoiceInputManager.State.RECORDING) {
+            fun set(name: String, value: Any?) =
+                VoiceInputManager::class.java.getDeclaredField(name).apply { isAccessible = true }.set(voice, value)
+            set("transcriptionEditorSessionId", latinIME.editorSessionId)
+            set("state", state)
+        }
+        return voice
+    }
+
+    // the calls of InputMethodService.resetStateForNewConfiguration: no finish call, and the view
+    // starts with restarting = false
+    private fun rotate() {
+        val ei = EditorInfo()
+        ei.inputType = currentInputType
+        ei.initialSelStart = selectionStart
+        ei.initialSelEnd = selectionEnd
+        latinIME.mHandler.startOrientationChanging()
+        latinIME.mHandler.onStartInput(ei, true)
+        latinIME.mHandler.onStartInputView(ei, false)
+        handleMessages()
+    }
+
+    // the app restarts the input of the view that already has the focus
+    private fun restartInput() {
+        val ei = EditorInfo()
+        ei.inputType = currentInputType
+        latinIME.mHandler.onStartInput(ei, true)
+        latinIME.mHandler.onStartInputView(ei, true)
+        handleMessages()
+    }
+
     // like selecting a suggestion from strip
     private fun pickSuggestion(suggestion: String) {
         val info = SuggestedWordInfo(suggestion, "", 0, 0, null, 0, 0)
@@ -970,12 +2460,15 @@ class InputLogicTest {
     }
 
     // only works when autocorrect is on, separator after word is required
-    private fun getAutocorrectedWithSpaceAfter(suggestion: String, typedWord: String?) {
+    private fun getAutocorrectedWithSpaceAfter(suggestion: String, typedWord: String?) =
+        getAutocorrectedWithSeparatorAfter(suggestion, typedWord, ' ')
+
+    private fun getAutocorrectedWithSeparatorAfter(suggestion: String, typedWord: String?, separator: Char) {
         val info = SuggestedWordInfo(suggestion, "", 0, 0, null, 0, 0)
         val typedInfo = SuggestedWordInfo(typedWord, "", 0, 0, null, 0, 0)
         val sw = SuggestedWords(ArrayList(listOf(typedInfo, info)), null, typedInfo, false, true, false, 0, 0)
         latinIME.mInputLogic.setSuggestedWords(sw) // this prepares for autocorrect
-        input(' ')
+        input(separator.code, changesTextBefore = true)
         checkConnectionConsistency()
     }
 
@@ -1014,11 +2507,12 @@ class InputLogicTest {
     }
 
     // always need to handle messages for proper simulation
-    private fun handleMessages() {
+    private fun handleMessages(withDelayed: Boolean = true) {
         while (messages.isNotEmpty()) {
             latinIME.mHandler.handleMessage(messages.first())
             messages.removeAt(0)
         }
+        if (!withDelayed) return
         while (delayedMessages.isNotEmpty()) {
             val msg = delayedMessages.first()
             if (msg.what != 2) // MSG_UPDATE_SUGGESTION_STRIP, we want to ignore it because it's irrelevant and has a 500 ms timeout
@@ -1043,7 +2537,14 @@ private val delayedMessages = mutableListOf<Message>() // for latinIME / ShadowI
 // inputconnection stuff
 // How many upcoming text reads should fail, i.e. how long the connection stays inert (see ic below)
 private var failingTextReads = 0
+// a field that takes only committed text
+private var losesComposingText = false
+// so many reads get the text without its last character
+private var lateTextReads = 0
 private var batchEdit = 0
+// used instead of the simulated field below
+private var realConnection: InputConnection? = null
+private const val noSuggestionsField = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
 private var text = ""
 private var selectionStart = 0
 private var selectionEnd = 0
@@ -1070,7 +2571,11 @@ private val ic = object : InputConnection {
             failingTextReads--
             return null
         }
-        return textBeforeCursor.take(p0)
+        if (lateTextReads > 0 && p0 == 1) {
+            lateTextReads--
+            return textBeforeCursor.dropLast(1).takeLast(p0)
+        }
+        return textBeforeCursor.takeLast(p0)
     }
     // pretty clear (though this may be slow depending on the editor)
     override fun getTextAfterCursor(p0: Int, p1: Int): CharSequence = textAfterCursor.take(p0)
@@ -1081,6 +2586,10 @@ private val ic = object : InputConnection {
     // this REPLACES currently composing text (even if at a different position)
     // moves the cursor: positive means relative to composing text start, negative means relative to start
     override fun setComposingText(newText: CharSequence, cursor: Int): Boolean {
+        if (losesComposingText) return true
+        return replaceComposingText(newText, cursor)
+    }
+    private fun replaceComposingText(newText: CharSequence, cursor: Int): Boolean {
         // first remove the composing text if any
         if (composingStart != -1 && composingEnd != -1)
             text = text.substring(0, composingStart) + text.substring(composingEnd)
@@ -1121,7 +2630,7 @@ private val ic = object : InputConnection {
     }
     // as per documentation: "This behaves like calling setComposingText(text, newCursorPosition) then finishComposingText()"
     override fun commitText(p0: CharSequence, p1: Int): Boolean {
-        setComposingText(p0, p1)
+        replaceComposingText(p0, p1)
         finishComposingText()
         return true // whether we added the text
     }
@@ -1244,7 +2753,7 @@ class ShadowInputMethodService {
         // anything else?
     }
     @Implementation
-    fun getCurrentInputConnection() = ic
+    fun getCurrentInputConnection() = realConnection ?: ic
     @Implementation
     fun isInputViewShown() = true // otherwise selection updates will do nothing
 }
@@ -1283,8 +2792,21 @@ class ShadowFacilitator2 {
                          ngramContext: NgramContext, timeStampInSeconds: Long,
                          blockPotentiallyOffensive: Boolean) {
         lastAddedWord = suggestion
+        learnedWords += suggestion
     }
+    @Implementation
+    fun unlearnFromUserHistory(word: String, ngramContext: NgramContext, timeStampInSeconds: Long, eventType: Int) {
+        unlearnedWords += word
+        learnedWords -= word
+    }
+    @Implementation
+    fun hasAtLeastOneInitializedMainDictionary() = dictionaryWords != null
+    @Implementation
+    fun isInMainDictionary(word: String) = word in dictionaryWords!!
     companion object {
         var lastAddedWord = ""
+        val unlearnedWords = mutableListOf<String>()
+        val learnedWords = mutableListOf<String>() // without the unlearned ones
+        var dictionaryWords: Set<String>? = setOf() // null without a main dictionary
     }
 }

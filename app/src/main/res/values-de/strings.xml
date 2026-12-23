@@ -247,7 +247,7 @@
     <string name="more_autocorrect">Mehr Autokorrektur</string>
     <string name="split_spacer_scale">Teilungsabstand</string>
     <string name="user_dict_settings_add_weight_value">Gewichtung:</string>
-    <string name="prefs_always_show_suggestions_summary">Ignoriere Anfragen anderer Apps, Vorschläge zu deaktivieren (kann Probleme verursachen)</string>
+    <string name="prefs_always_show_suggestions_summary">Zeigt Vorschläge auch in Feldern, für die die App keine möchte, zum Beispiel in manchen Messengern. Dort wird nichts automatisch korrigiert oder gelernt. Schalte es aus, wenn in einer App Buchstaben doppelt erscheinen oder Leerzeichen fehlen.</string>
     <string name="switch_language">Sprache wechseln</string>
     <string name="clear_clipboard" tools:keep="@string/clear_clipboard">Zwischenablage löschen</string>
     <string name="day_or_night_night">Nacht</string>

@@ -147,6 +147,9 @@ public interface DictionaryFacilitator {
 
     boolean isValidSuggestionWord(final String word);
 
+    /** whether the word is in a main dictionary of the active languages, in exactly this form */
+    boolean isInMainDictionary(final String word);
+
     void clearUserHistoryDictionary(final Context context);
 
     String dump(final Context context);

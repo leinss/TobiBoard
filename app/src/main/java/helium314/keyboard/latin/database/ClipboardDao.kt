@@ -3,6 +3,7 @@ package helium314.keyboard.latin.database
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.SQLException
 import android.database.sqlite.SQLiteDatabase
 import android.os.Handler
 import android.os.Looper
@@ -221,7 +222,8 @@ class ClipboardDao private constructor(
         cv.put(COLUMN_ENCRYPTED, if (stored.encrypted) 1 else 0)
         cv.put(COLUMN_USE_COUNT, 0)
         cv.putNull(COLUMN_ANNOTATION)
-        val rowId = db.writableDatabase.insert(TABLE, null, cv)
+        // insert() logs the values, which hold the clip text, when it fails. insertOrThrow() does not.
+        val rowId = write { insertOrThrow(TABLE, null, cv) } ?: return
 
         val entry = ClipboardHistoryEntry(rowId, timestamp, pinned, text)
         cache.add(entry)
@@ -236,7 +238,7 @@ class ClipboardDao private constructor(
         listener?.onClipMoved(index, cache.indexOf(entry))
         val cv = ContentValues(1)
         cv.put(COLUMN_TIMESTAMP, timestamp)
-        db.writableDatabase.update(TABLE, cv, "$COLUMN_ID = ${entry.id}", null)
+        write { update(TABLE, cv, "$COLUMN_ID = ${entry.id}", null) }
     }
 
     fun isPinned(index: Int) = cache[index].isPinned
@@ -244,6 +246,8 @@ class ClipboardDao private constructor(
     fun getAt(index: Int) = cache[index]
 
     fun get(id: Long) = cache.first { it.id == id }
+
+    fun getOrNull(id: Long) = cache.firstOrNull { it.id == id }
 
     fun count() = cache.size
 
@@ -264,7 +268,7 @@ class ClipboardDao private constructor(
         val cv = ContentValues(2)
         cv.put(COLUMN_PINNED, entry.isPinned)
         cv.put(COLUMN_TIMESTAMP, entry.timeStamp)
-        db.writableDatabase.update(TABLE, cv, "$COLUMN_ID = ${entry.id}", null)
+        write { update(TABLE, cv, "$COLUMN_ID = ${entry.id}", null) }
     }
 
     fun incrementUseCount(id: Long) {
@@ -272,7 +276,7 @@ class ClipboardDao private constructor(
         entry.useCount++
         val cv = ContentValues(1)
         cv.put(COLUMN_USE_COUNT, entry.useCount)
-        db.writableDatabase.update(TABLE, cv, "$COLUMN_ID = $id", null)
+        write { update(TABLE, cv, "$COLUMN_ID = $id", null) }
     }
 
     fun setAnnotation(id: Long, annotation: String?) {
@@ -300,7 +304,7 @@ class ClipboardDao private constructor(
             }
             cv.put(COLUMN_ANNOTATION, stored.value)
         }
-        db.writableDatabase.update(TABLE, cv, "$COLUMN_ID = $id", null)
+        write { update(TABLE, cv, "$COLUMN_ID = $id", null) }
     }
 
     /**
@@ -356,14 +360,14 @@ class ClipboardDao private constructor(
         val index = cache.indexOf(entry)
         cache.remove(entry)
         listener?.onClipsRemoved(index, 1)
-        db.writableDatabase.delete(TABLE, "$COLUMN_ID = $id", null)
+        write { delete(TABLE, "$COLUMN_ID = $id", null) }
     }
 
     // RecyclerView initiates this, so we don't call listener (or we'll get an IndexOutOfRangeException from RecyclerView)
     fun deleteClipAt(index: Int) {
         val entry = cache[index]
         cache.remove(entry)
-        db.writableDatabase.delete(TABLE, "$COLUMN_ID = ${entry.id}", null)
+        write { delete(TABLE, "$COLUMN_ID = ${entry.id}", null) }
     }
 
     fun clearOldClips(now: Boolean = false) {
@@ -380,7 +384,7 @@ class ClipboardDao private constructor(
         if (!cache.removeAll { it.timeStamp < minTime && !it.isPinned })
             return // nothing was removed
 
-        db.writableDatabase.delete(TABLE, "$COLUMN_TIMESTAMP < $minTime AND $COLUMN_PINNED = 0", null)
+        write { delete(TABLE, "$COLUMN_TIMESTAMP < $minTime AND $COLUMN_PINNED = 0", null) }
     }
 
     fun clearNonPinned() {
@@ -397,7 +401,7 @@ class ClipboardDao private constructor(
         } else if (!cache.removeAll { !it.isPinned }) {
             return // no listener, nothing to remove
         }
-        db.writableDatabase.delete(TABLE, "$COLUMN_PINNED = 0", null)
+        write { delete(TABLE, "$COLUMN_PINNED = 0", null) }
     }
 
     /**
@@ -437,7 +441,19 @@ class ClipboardDao private constructor(
         if (removed == 0) return
         cache.clear()
         listener?.onClipsRemoved(0, removed)
-        db.writableDatabase.delete(TABLE, null, null)
+        write { delete(TABLE, null, null) }
+    }
+
+    /**
+     * Runs one write, or returns null when it fails. A write throws on a full disk or an IO error,
+     * and most of them run on the main thread, so without this the keyboard crashes on a copy or a
+     * delete. Only the class of the exception is logged: its message can hold the SQL values.
+     */
+    private inline fun <T : Any> write(block: SQLiteDatabase.() -> T): T? = try {
+        db.writableDatabase.block()
+    } catch (e: SQLException) {
+        Log.e(TAG, "clipboard write failed: ${e.javaClass.simpleName}")
+        null
     }
 
     companion object {

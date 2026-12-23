@@ -17,6 +17,7 @@ import android.os.SystemClock;
 import android.text.SpannableStringBuilder;
 import android.text.TextUtils;
 import android.text.style.CharacterStyle;
+import android.util.Pair;
 
 import helium314.keyboard.keyboard.KeyboardSwitcher;
 import helium314.keyboard.latin.common.ConstantsKt;
@@ -47,6 +48,9 @@ import helium314.keyboard.latin.utils.NgramContextUtils;
 import helium314.keyboard.latin.utils.StatsUtils;
 import helium314.keyboard.latin.utils.TextRange;
 
+import kotlin.jvm.functions.Function1;
+
+import java.util.ArrayDeque;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -64,7 +68,17 @@ public final class RichInputConnection implements PrivateCommandPerformer {
     private static final boolean DEBUG_BATCH_NESTING = false;
     private static final int NUM_CHARS_TO_GET_BEFORE_CURSOR = 40;
     private static final int NUM_CHARS_TO_GET_AFTER_CURSOR = 40;
+    // The longest e-mail address of RFC 5321. A shorter read cut a long address into a fragment.
+    // The start of a longer link is not found, so its parts stay single words.
+    public static final int MAX_ADDRESS_LENGTH = 254;
     private static final int INVALID_CURSOR_POSITION = -1;
+
+    // The end of the text and the cursor position before each of the last changes, for fields that answer late.
+    private static final int MAX_OLDER_TEXTS = 4;
+    private final ArrayDeque<Pair<CharSequence, Integer>> mOlderTexts = new ArrayDeque<>(MAX_OLDER_TEXTS);
+
+    /** The last character of a composing text that the field did not have when it was checked, or null. */
+    @Nullable private Character mMissingCharacter;
 
     /**
      * The amount of time a {@link #reloadTextCache} call needs to take for the keyboard to enter
@@ -144,8 +158,12 @@ public final class RichInputConnection implements PrivateCommandPerformer {
      */
     private long mLastSlowInputConnectionTime = -SLOW_INPUTCONNECTION_PERSIST_MS;
 
-    public RichInputConnection(final InputMethodService parent) {
+    /** tells for the ending of a possible domain like "ja.so" whether it is a word of an active language */
+    private final Function1<String, Boolean> mIsWord;
+
+    public RichInputConnection(final InputMethodService parent, final Function1<String, Boolean> isWord) {
         mParent = parent;
+        mIsWord = isWord;
         mIC = null;
         mNestLevel = 0;
     }
@@ -164,6 +182,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
     }
 
     public void onStartInput() {
+        mMissingCharacter = null;
         mLastSlowInputConnectionTime = -SLOW_INPUTCONNECTION_PERSIST_MS;
     }
 
@@ -321,6 +340,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
         // be necessary when reloading text. Only when called by setSelection, mComposingText isn't
         // always empty, but looks like things still work normally
         mComposingText.setLength(0);
+        mOlderTexts.clear();
     }
 
     private void checkBatchEdit() {
@@ -362,6 +382,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
         if (DebugFlags.DEBUG_ENABLED)
             Log.d(TAG, "committing "+text.length()+" characters");
         synchronized (mCacheLock) {
+            rememberTextLocked();
             mCommittedTextBeforeComposingText.append(text);
             // TODO: the following is exceedingly error-prone. Right now when the cursor is in the
             //  middle of the composing word mComposingText only holds the part of the composing text
@@ -561,13 +582,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
 
     @Nullable private CharSequence getTextBeforeCursorAndDetectLaggyConnection(
             final int operation, final long timeout, final int n, final int flags) {
-        mIC = mParent.getCurrentInputConnection();
-        if (!isConnected()) {
-            return null;
-        }
-        final long startTime = SystemClock.uptimeMillis();
-        final CharSequence result = mIC.getTextBeforeCursor(n, flags);
-        detectLaggyConnection(operation, timeout, startTime);
+        final CharSequence result = readTextBeforeCursor(operation, timeout, n, flags);
 
         final boolean hasCachedText;
         synchronized (mCacheLock) {
@@ -585,6 +600,16 @@ public final class RichInputConnection implements PrivateCommandPerformer {
             reloadCursorPosition();
             reloadTextCache();
         }
+        return result;
+    }
+
+    /** reads from the editor and leaves the cached text alone */
+    @Nullable private CharSequence readTextBeforeCursor(final int operation, final long timeout, final int n, final int flags) {
+        mIC = mParent.getCurrentInputConnection();
+        if (!isConnected()) return null;
+        final long startTime = SystemClock.uptimeMillis();
+        final CharSequence result = mIC.getTextBeforeCursor(n, flags);
+        detectLaggyConnection(operation, timeout, startTime);
         return result;
     }
 
@@ -802,12 +827,12 @@ public final class RichInputConnection implements PrivateCommandPerformer {
         }
     }
 
-    // return whether the text was (probably) set correctly
-    // unfortunately this is necessary in some cases
-    public boolean setComposingText(final CharSequence text, final int newCursorPosition) {
+    /** After this call {@link #mayHaveLostComposingText} tells whether the text was (probably) set correctly. */
+    public void setComposingText(final CharSequence text, final int newCursorPosition) {
         if (DEBUG_BATCH_NESTING) checkBatchEdit();
         if (DEBUG_PREVIOUS_TEXT) checkConsistencyForDebug();
         synchronized (mCacheLock) {
+            rememberTextLocked();
             mExpectedSelStart += text.length() - mComposingText.length();
             mExpectedSelEnd = mExpectedSelStart;
             mComposingText.setLength(0);
@@ -819,6 +844,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
             if (DebugFlags.DEBUG_ENABLED)
                 Log.d(TAG, "setting composing text of length "+text.length()); // don't log actual text
             mIC.setComposingText(text, newCursorPosition);
+            mMissingCharacter = null;
             if (!Settings.getValues().mInputAttributes.mShouldShowSuggestions && text.length() > 0) {
                 // We have a field that disables suggestions, but still committed text is set.
                 // This might lead to weird bugs (e.g. https://github.com/HeliBorg/HeliBoard/issues/225), so better do
@@ -827,12 +853,30 @@ public final class RichInputConnection implements PrivateCommandPerformer {
                 final CharSequence lastChar = mIC.getTextBeforeCursor(1, 0);
                 if (lastChar == null || lastChar.length() == 0 || text.charAt(text.length() - 1) != lastChar.charAt(0)) {
                     Log.w(TAG, "setComposingText sanity check failed in a no-suggestions field");
-                    return false;
+                    mMissingCharacter = text.charAt(text.length() - 1);
                 }
             }
         }
         if (DEBUG_PREVIOUS_TEXT) checkConsistencyForDebug();
-        return true;
+    }
+
+    /** Whether the field returned another text right after the last {@link #setComposingText}. It can be only late. */
+    public boolean mayHaveLostComposingText() {
+        return mMissingCharacter != null;
+    }
+
+    /**
+     * Whether the field did not take over the last composing text. A field can be late, so this reads the text
+     * again. Call it at the next key, before the text changes.
+     */
+    public boolean hasLostComposingText() {
+        final Character missingCharacter = mMissingCharacter;
+        mMissingCharacter = null;
+        if (missingCharacter == null) return false;
+        mIC = mParent.getCurrentInputConnection();
+        if (!isConnected()) return false;
+        final CharSequence lastChar = mIC.getTextBeforeCursor(1, 0);
+        return lastChar != null && (lastChar.length() == 0 || lastChar.charAt(0) != missingCharacter);
     }
 
     /**
@@ -871,6 +915,84 @@ public final class RichInputConnection implements PrivateCommandPerformer {
             }
         }
         return reloadTextCache();
+    }
+
+    /**
+     * A cursor move reloads the whole text as committed text. When the cursor is still in the composing word,
+     * {@code length} characters of that word are before it, and they are composing text.
+     */
+    public void restoreComposingTextAfterCursorMove(final int length) {
+        synchronized (mCacheLock) {
+            final int start = mCommittedTextBeforeComposingText.length() - length;
+            if (start < 0) return; // the app has deleted text
+            mComposingText.setLength(0);
+            mComposingText.append(mCommittedTextBeforeComposingText, start, start + length);
+            mCommittedTextBeforeComposingText.setLength(start);
+        }
+    }
+
+    /** What the editor returns, compared with the cache. OLDER is our own text before one of the last changes. */
+    public enum EditorText { SAME, OLDER, CHANGED }
+
+    /** Reads the text and the cursor position from the editor and compares them with the cached ones. */
+    public EditorText compareCacheWithEditor() {
+        final CharSequence text = readTextBeforeCursor(OPERATION_GET_TEXT_BEFORE_CURSOR,
+                SLOW_INPUT_CONNECTION_ON_FULL_RELOAD_MS, Constants.EDITOR_CONTENTS_CACHE_SIZE, 0);
+        if (text == null) return EditorText.CHANGED;
+        int cursor = text.length();
+        if (cursor >= Constants.EDITOR_CONTENTS_CACHE_SIZE) {
+            final ExtractedText et = mIC.getExtractedText(new ExtractedTextRequest(), 0);
+            cursor = et == null ? INVALID_CURSOR_POSITION : et.startOffset + et.selectionStart;
+        }
+        synchronized (mCacheLock) {
+            if (isSameText(getCachedTextLocked(Constants.EDITOR_CONTENTS_CACHE_SIZE), text, cursor)) return EditorText.SAME;
+            for (final Pair<CharSequence, Integer> olderText : mOlderTexts) {
+                if (isSameText(olderText, text, cursor)) return EditorText.OLDER;
+            }
+        }
+        return EditorText.CHANGED;
+    }
+
+    private static boolean isSameText(final Pair<CharSequence, Integer> cached, final CharSequence text, final int cursor) {
+        final int length = Math.min(cached.first.length(), text.length());
+        return (cursor == INVALID_CURSOR_POSITION || cursor == cached.second)
+                && TextUtils.regionMatches(cached.first, cached.first.length() - length, text, text.length() - length, length);
+    }
+
+    /** the last {@code n} characters of the cached text before the cursor, and the cursor position */
+    private Pair<CharSequence, Integer> getCachedTextLocked(final int n) {
+        return new Pair<>(buildTailFromCache(mCommittedTextBeforeComposingText, mComposingText, n), mExpectedSelStart);
+    }
+
+    /** Call it before each new text, see {@link EditorText#OLDER}. */
+    private void rememberTextLocked() {
+        if (mOlderTexts.size() == MAX_OLDER_TEXTS) mOlderTexts.removeFirst();
+        mOlderTexts.addLast(getCachedTextLocked(MAX_ADDRESS_LENGTH));
+    }
+
+    /** the end of the text before the cursor as the editor returns it now, not from the cache */
+    @Nullable public CharSequence readEndOfText() {
+        return readTextBeforeCursor(OPERATION_GET_TEXT_BEFORE_CURSOR,
+                SLOW_INPUT_CONNECTION_ON_PARTIAL_RELOAD_MS, MAX_ADDRESS_LENGTH, 0);
+    }
+
+    /** Whether the editor has removed the {@code word} at the end of {@code oldText}, which is from {@link #readEndOfText}. */
+    public boolean hasRemovedWord(final String oldText, final String word) {
+        final CharSequence text = readEndOfText();
+        if (text == null) return false;
+        final String rest = oldText.substring(0, oldText.length() - word.length());
+        if (oldText.length() < MAX_ADDRESS_LENGTH) return rest.contentEquals(text);
+        return !rest.isEmpty() && text.toString().endsWith(rest);
+    }
+
+    /** Whether the editor has removed the composing text, like a field with a filter that refuses the last character. */
+    public boolean hasRemovedComposingText() {
+        final CharSequence committed;
+        synchronized (mCacheLock) {
+            if (mComposingText.length() == 0) return false;
+            committed = buildTailFromCache(mCommittedTextBeforeComposingText, "", MAX_ADDRESS_LENGTH);
+        }
+        return TextUtils.equals(readEndOfText(), committed);
     }
 
     public void selectAll() {
@@ -1012,17 +1134,17 @@ public final class RichInputConnection implements PrivateCommandPerformer {
         CharSequence before = getTextBeforeCursorAndDetectLaggyConnection(
                 OPERATION_GET_WORD_RANGE_AT_CURSOR,
                 SLOW_INPUT_CONNECTION_ON_PARTIAL_RELOAD_MS,
-                NUM_CHARS_TO_GET_BEFORE_CURSOR,
+                MAX_ADDRESS_LENGTH,
                 InputConnection.GET_TEXT_WITH_STYLES);
         final CharSequence after = getTextAfterCursorAndDetectLaggyConnection(
                 OPERATION_GET_WORD_RANGE_AT_CURSOR,
                 SLOW_INPUT_CONNECTION_ON_PARTIAL_RELOAD_MS,
-                NUM_CHARS_TO_GET_AFTER_CURSOR,
+                MAX_ADDRESS_LENGTH,
                 InputConnection.GET_TEXT_WITH_STYLES);
         if (before == null || after == null) {
             return null;
         }
-        return StringUtilsKt.getTouchedWordRange(before, after, script, spacingAndPunctuations);
+        return StringUtilsKt.getTouchedWordRange(before, after, script, spacingAndPunctuations, mIsWord);
     }
 
     /**
@@ -1039,12 +1161,12 @@ public final class RichInputConnection implements PrivateCommandPerformer {
         final CharSequence before = getTextBeforeCursorAndDetectLaggyConnection(
                 OPERATION_GET_WORD_RANGE_AT_CURSOR,
                 SLOW_INPUT_CONNECTION_ON_PARTIAL_RELOAD_MS,
-                NUM_CHARS_TO_GET_BEFORE_CURSOR,
+                MAX_ADDRESS_LENGTH,
                 InputConnection.GET_TEXT_WITH_STYLES);
         final CharSequence after = getTextAfterCursorAndDetectLaggyConnection(
                 OPERATION_GET_WORD_RANGE_AT_CURSOR,
                 SLOW_INPUT_CONNECTION_ON_PARTIAL_RELOAD_MS,
-                NUM_CHARS_TO_GET_AFTER_CURSOR,
+                MAX_ADDRESS_LENGTH,
                 InputConnection.GET_TEXT_WITH_STYLES);
         if (before == null || after == null) {
             return "";
@@ -1212,6 +1334,20 @@ public final class RichInputConnection implements PrivateCommandPerformer {
 
     public boolean hasLetterBeforeLastSpaceBeforeCursor() {
         return StringUtilsKt.hasLetterBeforeLastSpaceBeforeCursor(mCommittedTextBeforeComposingText);
+    }
+
+    /**
+     * If the text before the cursor and {@code continuation} form a link, an e-mail address or the start
+     * of one, returns how many characters of it are before the cursor. Otherwise returns 0. Reads the
+     * cached text only.
+     */
+    public int getLengthOfAddressBeforeCursor(final CharSequence continuation, final boolean withLinks) {
+        final StringBuilder text = new StringBuilder();
+        synchronized (mCacheLock) {
+            text.append(buildTailFromCache(mCommittedTextBeforeComposingText, mComposingText, MAX_ADDRESS_LENGTH));
+        }
+        text.append(continuation);
+        return Math.max(0, StringUtilsKt.lengthOfAddressAtEnd(text, withLinks, mIsWord) - continuation.length());
     }
 
     public boolean wordBeforeCursorMayBeEmail() {

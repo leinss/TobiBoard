@@ -7,15 +7,22 @@ import helium314.keyboard.latin.common.StringUtils
 import helium314.keyboard.latin.common.codePointAt
 import helium314.keyboard.latin.common.codePointBefore
 import helium314.keyboard.latin.common.endsWithWordCodepoint
+import helium314.keyboard.latin.common.findDomain
+import helium314.keyboard.latin.common.findEmailAddress
+import helium314.keyboard.latin.common.findLink
 import helium314.keyboard.latin.common.getFullEmojiAtEnd
 import helium314.keyboard.latin.common.getTouchedWordRange
 import helium314.keyboard.latin.common.getWhitespaceDelimitedTokenAtCursor
 import helium314.keyboard.latin.common.isEmoji
+import helium314.keyboard.latin.common.isDomain
+import helium314.keyboard.latin.common.isFullAddress
 import helium314.keyboard.latin.common.isSingleGrapheme
 import helium314.keyboard.latin.common.moveStepsToCharCount
 import helium314.keyboard.latin.common.nonWordCodePointAndNoSpaceBeforeCursor
 import helium314.keyboard.latin.common.splitOnWhitespace
 import helium314.keyboard.latin.common.stripTrailingSeparatorsAndConnectors
+import helium314.keyboard.latin.common.wordForDictionary
+import helium314.keyboard.latin.common.wordToLearn
 import helium314.keyboard.latin.inputlogic.InputLogic
 import helium314.keyboard.latin.settings.SpacingAndPunctuations
 import helium314.keyboard.latin.utils.ScriptUtils
@@ -96,21 +103,35 @@ class StringUtilsTest {
         checkTextRange("(hi", ")", sp, script, 1, 3)
         checkTextRange("", "word", sp, script, 0, 4)
 
-        checkTextRange("mail: blorb@", "florb.com or", sp, script, 12, 17)
+        // an e-mail address is one word, also without URL detection
+        checkTextRange("mail: blorb@", "florb.com or", sp, script, 6, 21)
         checkTextRange("mail: blorb@", "florb.com or", spUrl, script, 6, 21)
-        checkTextRange("mail: blor", "b@florb.com or", sp, script, 6, 11)
+        checkTextRange("mail: blor", "b@florb.com or", sp, script, 6, 21)
         checkTextRange("mail: blor", "b@florb.com or", spUrl, script, 6, 21)
-        checkTextRange("mail: blorb@f", "lorb.com or", sp, script, 12, 17)
+        checkTextRange("mail: blorb@f", "lorb.com or", sp, script, 6, 21)
+        checkTextRange("mail: blorb@florb.com", ". Or", sp, script, 6, 21)
+        checkTextRange("mail: blorb@florb.", " Or", sp, script, 18, 18)
+        checkTextRange("(blor", "b@florb.com)", sp, script, 1, 16)
+        checkTextRange("hi @tob", "ias.b", sp, script, 4, 10)
+        checkTextRange("mail: blor", "b@florb.com or", sp, ScriptUtils.SCRIPT_CYRILLIC, 10, 10)
+        "${"a".repeat(60)}.b".let { checkTextRange("$it@florb", ".com or", sp, script, 0, it.length + 10) }
         checkTextRange("mail: blorb@f", "lorb.com or", spUrl, script, 6, 21)
 
-        checkTextRange("http://exam", "ple.com", sp, script, 7, 14)
+        // a link is one word without URL detection, with it the protocol is no part of the word
+        checkTextRange("http://exam", "ple.com", sp, script, 0, 18)
         checkTextRange("http://exam", "ple.com", spUrl, script, 7, 18)
-        checkTextRange("http://example.", "com", sp, script, 15, 18)
+        checkTextRange("http://example.", "com", sp, script, 0, 18)
         checkTextRange("http://example.", "com", spUrl, script, 7, 18)
-        checkTextRange("htt", "p://example.com", sp, script, 0, 4)
+        checkTextRange("htt", "p://example.com", sp, script, 0, 18)
         checkTextRange("htt", "p://example.com", spUrl, script, 0, 18)
-        checkTextRange("http:/", "/example.com", sp, script, 6, 6)
+        checkTextRange("http:/", "/example.com", sp, script, 0, 18)
         checkTextRange("http:/", "/example.com", spUrl, script, 0, 18)
+
+        checkTextRange("see www.exam", "ple.com/a?b. Or", sp, script, 4, 23)
+        checkTextRange("see www.example.com.", " Or", sp, script, 20, 20)
+        checkTextRange("(www.exam", "ple.com)", sp, script, 1, 16)
+        checkTextRange("exam", "ple.com", sp, script, 0, 11)
+        checkTextRange("exam", "ple.txt", sp, script, 0, 7)
 
         checkTextRange("..", ".", spUrl, script, 2, 2)
         checkTextRange("...", "", spUrl, script, 3, 3)
@@ -120,6 +141,88 @@ class StringUtilsTest {
         checkTextRange("@@@", "@@@", spUrl, script, 0, 6)
         checkTextRange("a...", "", spUrl, script, 0, 4)
         checkTextRange("@@@", "", spUrl, script, 0, 3)
+    }
+
+    @Test fun `find an e-mail address`() {
+        fun find(text: String, cursor: Int = text.length) = findEmailAddress(text, cursor)?.let { text.substring(it) }
+        assertEquals("mail@", find("mail@"))
+        assertEquals("mail@example", find("an mail@example"))
+        assertEquals("max.muster@example.co.uk", find("an max.muster@example.co.uk"))
+        assertEquals("mail@example.", find("mail@example."))
+        assertEquals("mail@example.com", find("(mail@example.com)", 5))
+        assertEquals("mail@example.com", find("siehe...mail@example.com"))
+        assertEquals("mail@example.com", find("a@b.de,mail@example.com"))
+        assertEquals("a@b.de", find("a@b.de,mail@example.com", 3))
+        assertEquals("max-m.o'neil+x@example.com", find("max-m.o'neil+x@example.com"))
+        assertEquals("münchen@example.de", find("*münchen@example.de"))
+        for (text in listOf("", "@", "@name", "hi @name", "hallo.wie", "bla.com", "max.@", "mail @example", "mail@example.com ", "🙂@name", "a@b/c"))
+            assertEquals(null, find(text), text)
+        assertEquals(null, find("mail@example.com und", 18))
+    }
+
+    @Test fun `find a link`() {
+        fun find(text: String, cursor: Int = text.length) = findLink(text, cursor)?.let { text.substring(it) }
+        assertEquals("http://", find("an http://"))
+        assertEquals("https://142.2", find("https://142.2"))
+        assertEquals("www.", find("www."))
+        assertEquals("Www.example.com/a_b?c=d&e=%20#f", find("(Www.example.com/a_b?c=d&e=%20#f)", 9))
+        assertEquals("https://example.com/@name", find("siehe:https://example.com/@name", 20))
+        assertEquals("https://example.com/www.txt", find("https://example.com/www.txt"))
+        assertEquals("www.example.com", find("see www.example.com, or", 4))
+        for (text in listOf("", "www", "http:/", "http", "leinss.xyz", "bla.com/www.txt", "awww.", "xhttp://a", "ftp://a", "mail@www.example.com", "www.a b"))
+            assertEquals(null, find(text), text)
+        assertEquals(null, find("siehe:https://a", 3))
+    }
+
+    @Test fun `what the keyboard learns of a typed word`() {
+        val sp = SpacingAndPunctuations(ApplicationProvider.getApplicationContext<App>().resources, false)
+        val login = "user:hunter2"
+        fun learn(word: String, before: String = "") = wordToLearn(word, before + word, sp)
+        for (word in listOf("Hallo", "@name", "max@example.com", "example.com", "www.example.com")) assertEquals(word, learn(word))
+        assertEquals("word", learn("word:"))
+        assertEquals("max@example.com", learn("max@example.com."))
+        assertEquals("www.example.com", learn("https://www.example.com:8080/a/b"))
+        assertEquals("example.com", learn("HTTP://example.com/?"))
+        for (word in listOf("max@", "max@example", "www.", "https://", "https://example.com/?a=b", "example.com/#a", "example.com/a@b",
+            "https://$login@example.com", "ftp://$login@example.com", "ftp://example.com/a", "$login@example.com", "localhost/a?b=c"))
+            assertEquals(null, learn(word), word)
+        for (before in listOf("an ", "an\n", "(", "<", "\"", "„")) assertEquals("max@example.com", learn("max@example.com", before), before)
+        for (before in listOf(":", "/", "$", "=", ",", "a")) assertEquals(null, learn("max@example.com", before), before)
+        assertEquals(null, wordToLearn("max@example.com", "another text", sp)) // the cursor has moved away
+        assertEquals(null, wordToLearn("max@example.com", null, sp))
+    }
+
+    @Test fun `find a domain`() {
+        val german = setOf("so", "in", "am", "de", "com")
+        fun find(text: String, cursor: Int = text.length) = findDomain(text, cursor) { it in german }?.let { text.substring(it) }
+        assertEquals("leinss.xyz", find("auf leinss.xyz"))
+        assertEquals("Leinss.de", find("(Leinss.de)", 3))
+        assertEquals("consulting.leinss.xyz", find("consulting.leinss.xyz. Dann", 3))
+        assertEquals("consulting.leinss.xyz", find("consulting.leinss.xyz. Dann", 21))
+        assertEquals("bbc.co.uk/a.b?c", find("bbc.co.uk/a.b?c"))
+        assertEquals("ja.so/", find("ja.so/"))
+        for (text in listOf("", ".de", "de", "a..de", "@leinss.xyz", "ja.so", "ja.so.", "gut.Danke", "gut.danke", "gut.den", "gut.De",
+            "z.B.", "d.h.", "u.a.", "3.5", "12.30", "main.rs", "readme.md", "leinss.xyz.", "leinss.xyz ", "a.de@example.com", "und/oder.de", "main/a.de", "ok.im", "ok.il"))
+            assertEquals(null, find(text), text)
+        assertEquals(null, find("leinss.xyz. Dann", 11))
+        assert(isDomain("bbc.co.uk"))
+        for (text in listOf("", "bbc.co.uk/", "www", "mail@example.com", "gut.denn"))
+            assert(!isDomain(text)) { text }
+    }
+
+    @Test fun `full address`() {
+        for (word in listOf("mail@example.com", "a.b@c-d.co.uk", "www.example.com", "https://example.com", "http://www.example.com:80/a.b?c", "Https://leinss.xyz#a", "example.com", "leinss.xyz/@a.b"))
+            assert(isFullAddress(word)) { word }
+        for (word in listOf("http://", "www.", "www.example", "https://www.example", "https://example/a.com", "http://142.2", "http://localhost:3000", "mail@", "mail@example", "max.muster@example", "mail@example.", "mail@example.c", "3@2.50", "example.txt", "@example.com", ""))
+            assert(!isFullAddress(word)) { word }
+    }
+
+    @Test fun `the end of a sentence does not go into the dictionary with an address`() {
+        assertEquals("mail@example.com", wordForDictionary("mail@example.com."))
+        assertEquals("mail@example.com", wordForDictionary("mail@example.com"))
+        assertEquals("www.example.com/a", wordForDictionary("www.example.com/a?"))
+        assertEquals("leinss.xyz/a", wordForDictionary("leinss.xyz/a?"))
+        assertEquals("usw.", wordForDictionary("usw."))
     }
 
     @Test fun singleGrapheme() {

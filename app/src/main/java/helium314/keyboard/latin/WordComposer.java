@@ -326,12 +326,22 @@ public final class WordComposer {
         mIsResumed = true;
     }
 
+    /** The word was typed right now and may be auto-corrected, unlike one that was resumed. */
+    public void unsetResumed() {
+        mIsResumed = false;
+    }
+
     /**
      * Returns the word as it was typed, without any correction applied.
      * @return the word that was typed so far. Never returns null.
      */
     public String getTypedWord() {
         return mTypedWordCache.toString();
+    }
+
+    /** how many java chars of the typed word are before the cursor */
+    public int getLengthBeforeCursor() {
+        return getTypedWord().offsetByCodePoints(0, mCursorPositionWithinWord);
     }
 
     /**
@@ -453,7 +463,7 @@ public final class WordComposer {
         // the last composed word to ensure this does not happen.
         final LastComposedWord lastComposedWord = new LastComposedWord(mEvents,
                 mInputPointers, mTypedWordCache.toString(), committedWord, separatorString,
-                ngramContext, mCapitalizedMode);
+                ngramContext, mCapitalizedMode, type);
         mInputPointers.reset();
         if (type != LastComposedWord.COMMIT_TYPE_DECIDED_WORD
                 && type != LastComposedWord.COMMIT_TYPE_MANUAL_PICK) {

@@ -46,6 +46,7 @@ import helium314.keyboard.latin.SuggestedWords.SuggestedWordInfo
 import helium314.keyboard.latin.common.ColorType
 import helium314.keyboard.latin.common.Colors
 import helium314.keyboard.latin.common.Constants
+import helium314.keyboard.latin.common.wordForDictionary
 import helium314.keyboard.latin.define.DebugFlags
 import helium314.keyboard.latin.settings.DebugSettings
 import helium314.keyboard.latin.settings.Defaults
@@ -471,11 +472,6 @@ class SuggestionStripView(context: Context, attrs: AttributeSet?, defStyle: Int)
 
     private fun showTextFixExpandedPopup() {
         val proposed = textFixProposedText ?: return
-        // Diagnostic: a user report claims the popup renders the originally-selected text
-        // instead of the model's proposed replacement. The code path here clearly reads from
-        // `textFixProposedText`, which is only ever set in `showTextFixResult(proposed)`. Log
-        // the prefix so we can correlate with the strip's contents from a real reproduction.
-        Log.i(TAG, "showTextFixExpandedPopup proposed.len=${proposed.length} head=\"${proposed.take(60)}\"")
         textFixExpandedPopup?.dismiss()
         textFixExpandedPopup = TextFixExpandedPopup.show(
             anchor = this,
@@ -771,7 +767,7 @@ class SuggestionStripView(context: Context, attrs: AttributeSet?, defStyle: Int)
         // Not wordView.text: the layout can shorten it with an ellipsis.
         val index = wordView.tag as? Int ?: return
         if (index >= suggestedWords.size()) return
-        val word = suggestedWords.getInfo(index).word
+        val word = wordForDictionary(suggestedWords.getInfo(index).word)
         listener.addToDictionary(word)
         moreSuggestionsView.dismissPopupKeysPanel()
         // Drop the "+" icon and its tap handler; the word becomes valid on the next suggestions query.

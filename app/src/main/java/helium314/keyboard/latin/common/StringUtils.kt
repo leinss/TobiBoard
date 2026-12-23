@@ -89,7 +89,15 @@ fun endsWithWordCodepoint(text: String, spacingAndPunctuations: SpacingAndPunctu
 
 // todo: simplify... maybe compare with original code?
 // todo: this breaks at e.g. э́, but should not
-fun getTouchedWordRange(before: CharSequence, after: CharSequence, script: String, spacingAndPunctuations: SpacingAndPunctuations): TextRange {
+@JvmOverloads fun getTouchedWordRange(
+    before: CharSequence, after: CharSequence, script: String, spacingAndPunctuations: SpacingAndPunctuations,
+    isWord: (String) -> Boolean = { false }
+): TextRange {
+    // A link or an e-mail address is one word. With URL detection the code below finds it.
+    if (spacingAndPunctuations.mCurrentLanguageHasSpaces && !spacingAndPunctuations.isSometimesWordConnector('@'.code)) {
+        getTouchedAddress(before, after, script, isWord)?.let { return it }
+    }
+
     // Going backward, find the first breaking point (separator)
     var startIndexInBefore = before.length
     var endIndexInAfter = -1 // todo: clarify why might we want to set it when checking before
@@ -171,6 +179,21 @@ fun getTouchedWordRange(before: CharSequence, after: CharSequence, script: Strin
     )
 }
 
+private fun getTouchedAddress(before: CharSequence, after: CharSequence, script: String, isWord: (String) -> Boolean): TextRange? {
+    val text = before.toString() + after
+    val address = findAddress(text, before.length, isWord = isWord) ?: return null
+    var end = address.last + 1
+    while (text[end - 1] in ".?:-") --end
+    if (end < before.length) return null // the cursor is after the "." that ends the sentence
+    if ((address.first..<end).any { text[it].isLetter() && !ScriptUtils.isLetterPartOfScript(text[it].code, script) }) return null
+    val hasUrlSpans = SpannableStringUtils.hasUrlSpans(before, address.first.coerceAtMost(before.length), before.length)
+        || SpannableStringUtils.hasUrlSpans(after, 0, (end - before.length).coerceAtLeast(0))
+    return TextRange(
+        SpannableStringUtils.concatWithNonParagraphSuggestionSpansOnly(before, after),
+        address.first, end, before.length, hasUrlSpans
+    )
+}
+
 /**
  * Returns the whitespace-delimited token straddling the cursor, with any leading/trailing word
  * separators trimmed off. Unlike [getTouchedWordRange], interior separators such as "@", "." and
@@ -205,6 +228,148 @@ fun getWhitespaceDelimitedTokenAtCursor(
     while (s < e && spacingAndPunctuations.isWordSeparator(token[s].code)) ++s
     while (e > s && spacingAndPunctuations.isWordSeparator(token[e - 1].code)) --e
     return token.substring(s, e)
+}
+
+/**
+ * Returns the range of the e-mail address in [text] that the position [cursor] touches, or null.
+ * An address starts with the "@" after a name: "mail@" is one, "hallo.wie" and the mention "@name"
+ * are none. A single "." at the end belongs to the range, because the domain may go on after it.
+ */
+fun findEmailAddress(text: CharSequence, cursor: Int): IntRange? {
+    for (at in intArrayOf(text.lastIndexOf('@', cursor - 1), text.indexOf('@', cursor))) {
+        if (at == -1) continue
+        var start = at
+        while (start > 0 && if (text[start - 1] == '.') text[start] != '.' && start != at else isPartOfEmailName(text[start - 1]))
+            --start
+        while (start < at && !text[start].isLetterOrDigit()) ++start
+        var end = at + 1
+        while (end < text.length
+            && (text[end].isLetterOrDigit() || text[end] == '-' || (text[end] == '.' && text[end - 1].isLetterOrDigit())))
+            ++end
+        if (start < at && cursor in start..end) return start..<end
+    }
+    return null
+}
+
+private val LINK_PREFIX = Regex("^(https?://)?(www\\.)?", RegexOption.IGNORE_CASE)
+private val LINK_START = Regex("(?<![\\p{L}\\p{N}@._/-])(https?://|www\\.)", RegexOption.IGNORE_CASE)
+
+// The common endings of a domain. Left out are endings of files (cc, md, mov, pm, ps, py, rs, sh, zip) and rare
+// ones that many words start with (la, li, pe, si). "il" and "im" are in the English dictionaries, but marked as no words.
+private val DOMAIN_ENDINGS = ("com net org info biz xyz app dev io ai co me tv shop online site store blog cloud tech page link " +
+    "club live news pro name mobi edu gov int eu de at ch uk us ca au nz ie fr be nl lu es pt it pl cz sk hr hu ro bg gr tr " +
+    "se no dk fi is ee lv lt ru ua jp cn kr hk tw sg th vn id in za br mx ar am do so to fm gg ly " +
+    "berlin hamburg koeln wien bayern jetzt").split(' ').toHashSet()
+// Some dictionaries have these as words, but they are hardly ever typed as a word right after a period.
+private val ENDINGS_THAT_ARE_NO_WORDS = "com net org de ch app xyz dev io ai co".split(' ').toHashSet()
+private val NO_PART_OF_DOMAIN = Regex("[^\\p{L}\\p{N}.@-]") // "max@example.com" is no domain
+private val DOMAIN = Regex("(?:[\\p{L}\\p{N}][\\p{L}\\p{N}-]*\\.)+([a-z]{2,})")
+
+/**
+ * Returns the range of the domain without "www." in [text] that the position [cursor] touches, with the
+ * path after it, or null. The ending is from a list and in lower case. If [isWord] knows the ending, as
+ * in "ja.so", the text is a domain only with a "/" after it.
+ */
+fun findDomain(text: CharSequence, cursor: Int, isWord: (String) -> Boolean = { false }): IntRange? {
+    var start = cursor
+    while (start > 0 && isPartOfLink(text[start - 1])) --start
+    var end = cursor
+    while (end < text.length && isPartOfLink(text[end])) ++end
+    val token = text.substring(start, end)
+    val domain = DOMAIN.matchAt(token, 0) ?: return null
+    val ending = domain.groupValues[1]
+    val rest = token.substring(domain.value.length)
+    if (ending !in DOMAIN_ENDINGS) return null
+    if (rest.startsWith('/')) return start..<end
+    if (rest.any { it !in ".?:" } || (ending !in ENDINGS_THAT_ARE_NO_WORDS && isWord(ending))) return null
+    return (start..<start + domain.value.length).takeIf { cursor <= it.last + 1 }
+}
+
+/** whether [word] is a domain without "www." and without a path */
+fun isDomain(word: String) = !word.contains('/') && findDomain(word, word.length) == word.indices
+
+/**
+ * Returns the range of the link in [text] that the position [cursor] touches, or null. A link starts with
+ * "http://", "https://" or "www.", for a bare "example.com" see [findDomain]. A "." or "?" at the end
+ * belongs to the range, because the link may go on after it.
+ */
+fun findLink(text: CharSequence, cursor: Int): IntRange? {
+    var start = cursor
+    while (start > 0 && isPartOfLink(text[start - 1])) --start
+    var end = cursor
+    while (end < text.length && isPartOfLink(text[end])) ++end
+    start += LINK_START.find(text.substring(start, end))?.range?.first ?: return null
+    return if (cursor >= start) start..<end else null
+}
+
+private fun isPartOfLink(char: Char) = char.isLetterOrDigit() || char in "-._~:/?#@&=%+"
+
+/** the link or the e-mail address in [text] that the position [cursor] touches, or null */
+fun findAddress(text: CharSequence, cursor: Int, withLinks: Boolean = true, isWord: (String) -> Boolean = { false }): IntRange? =
+    (if (withLinks) findLink(text, cursor) ?: findDomain(text, cursor, isWord) else null) ?: findEmailAddress(text, cursor)
+
+/** whether [char] can stand between two words of a link or an e-mail address */
+fun isPartOfAddress(char: Char) = isPartOfLink(char) || isPartOfEmailName(char)
+
+/** whether [char] can stand in the name of an e-mail address, which is the part before the "@" */
+fun isPartOfEmailName(char: Char) = char.isLetterOrDigit() || char in "._%+-'"
+
+/** the length of the link or e-mail address at the end of [text], 0 if there is none, see [findAddress] */
+fun lengthOfAddressAtEnd(text: CharSequence, withLinks: Boolean = true, isWord: (String) -> Boolean = { false }): Int {
+    val address = findAddress(text, text.length, withLinks, isWord) ?: return 0
+    return if (address.last == text.lastIndex) text.length - address.first else 0
+}
+
+/** whether [word] is a link or an e-mail address, or the start of one from "www.", "mail@" or "example.com" on */
+fun looksLikeAddress(word: CharSequence) = word.isNotEmpty() && lengthOfAddressAtEnd(word) == word.length
+
+/**
+ * The form of [typedWord] that belongs into the dictionary. The "." or "?" that ends a sentence is a part
+ * of the typed word after a link or an e-mail address, because the address could go on after it.
+ */
+fun wordForDictionary(typedWord: String) = if (looksLikeAddress(typedWord)) typedWord.trimEnd('.', '?', ':') else typedWord
+
+/** whether [word] is a link or an e-mail address with a full domain, "www.example" and "mail@example" have none */
+fun isFullAddress(word: String): Boolean {
+    if (!looksLikeAddress(word)) return false
+    val domain = if (isLink(word)) word.replace(LINK_PREFIX, "").takeWhile { it !in "/?#:" } else word.substringAfterLast('@')
+    val topLevelDomain = domain.substringAfterLast('.', "")
+    return topLevelDomain.length > 1 && topLevelDomain.all { it.isLetter() }
+}
+
+private fun isLink(address: String) = findLink(address, 0) != null || findDomain(address, 0) != null
+
+/** whether [word] is a link or an e-mail address, the start of one, or has one in it */
+fun containsAddress(word: String) =
+    word.indexOf('@') > 0 || "://" in word || word.splitOnWhitespace().any { lengthOfAddressAtEnd(it) > 0 }
+
+/**
+ * Whether [word] follows a link without a space, like the "d" of "example.com/?a=b,c*d". [textBeforeCursor] ends with
+ * the word or with the first letters of it.
+ */
+fun followsLink(word: String, textBeforeCursor: CharSequence): Boolean {
+    val lettersBeforeCursor = (word.length downTo 0).first { textBeforeCursor.endsWith(word.take(it)) }
+    val part = textBeforeCursor.dropLast(lettersBeforeCursor).takeLastWhile { !it.isWhitespace() }
+    return "://" in part || LINK_START.containsMatchIn(part) || '=' in part.toString().substringAfter('?', "")
+        || part.split(NO_PART_OF_DOMAIN).any { findDomain(it, 0) != null }
+}
+
+/**
+ * What the keyboard learns without being asked from the typed [word], null if nothing. [textBeforeCursor] ends
+ * with the word. Of a link that is only the domain, because the path can hold a secret, and nothing of a link
+ * with a "?", "#" or "@", or of what follows a link without a space. An e-mail address must follow a space, a bracket or a quote, because the password and
+ * the host in the address of a server look like one. A part like "mail@example" is not learned.
+ */
+fun wordToLearn(word: String, textBeforeCursor: CharSequence?, spacingAndPunctuations: SpacingAndPunctuations): String? {
+    if (textBeforeCursor != null && followsLink(word, textBeforeCursor)) return null
+    if (!containsAddress(word)) // "localhost/a?b=c" is one word in a field for links
+        return stripTrailingSeparatorsAndConnectors(word, spacingAndPunctuations).takeIf { stripped -> stripped.none { it in "/?#" } }
+    val address = wordForDictionary(word)
+    if (!isFullAddress(address)) return null
+    if (isLink(address)) return if (address.any { it in "?#@" }) null else address.substringAfter("://").takeWhile { it !in "/:" }
+    if (textBeforeCursor == null || !textBeforeCursor.endsWith(word)) return null
+    val charBefore = textBeforeCursor.getOrNull(textBeforeCursor.length - word.length - 1)
+    return address.takeIf { charBefore == null || charBefore.isWhitespace() || charBefore in "([<\"'„“" }
 }
 
 // actually this should not be in STRING Utils, but only used for getTouchedWordRange

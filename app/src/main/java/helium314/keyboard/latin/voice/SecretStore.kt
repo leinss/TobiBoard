@@ -37,6 +37,11 @@ object SecretStore {
         securePrefs(context)
     }
 
+    /**
+     * The stored key, or [default] when there is none or when the stored one fails
+     * [isValidApiKey]. Every request header is built from this value, so a bad key saved by an
+     * older version ends here instead of in an exception text.
+     */
     fun getApiKey(context: Context, prefKey: String, default: String): String =
         readApiKey(securePrefs(context), context.prefs(), prefKey, default)
 
@@ -59,7 +64,7 @@ object SecretStore {
         // value here would keep it readable on disk forever.
         if (secure == null) return default
         val encrypted = secure.getString(prefKey, null)
-        if (encrypted != null) return encrypted
+        if (encrypted != null) return usableKeyOr(encrypted, default)
         // First-run migration: if a plaintext value exists in normal prefs, move it here
         // and scrub the original.
         val legacy = plain.getString(prefKey, null)
@@ -70,9 +75,15 @@ object SecretStore {
             val stored = secure.edit().putString(prefKey, legacy).commit()
             if (stored) plain.edit { remove(prefKey) }
             else Log.w(TAG, "could not persist the migrated key; keeping the plaintext copy")
-            return legacy
+            return usableKeyOr(legacy, default)
         }
         return default
+    }
+
+    /** An empty stored value is a key the user removed, so it stays empty. */
+    private fun usableKeyOr(stored: String, default: String): String {
+        val key = stored.trim()
+        return if (key.isEmpty() || isValidApiKey(key)) key else default
     }
 
     // The KTX edit {} helper swallows commit()'s result, and the whole point here is to check it
@@ -85,6 +96,8 @@ object SecretStore {
         value: String,
     ) {
         if (secure == null) throw IllegalStateException("Secure storage unavailable")
+        // The dialogs check this before they enable OK. The message must not quote the value.
+        require(value.isEmpty() || isValidApiKey(value)) { "Invalid API key" }
         if (!secure.edit().putString(prefKey, value).commit())
             throw IllegalStateException("Could not persist the API key")
         // Ensure no stale plaintext copy remains (only scrub once the secure write is persisted).

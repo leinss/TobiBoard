@@ -34,7 +34,7 @@ IzzyOnDroid only if the M2-2 blob-free + sub-30 MB build is ever done.
 
 - IzzyOnDroid inclusion policy (source: https://izzyondroid.org/docs/general/AppInclusionPolicy/):
   - **30 MB max per file** (hard ceiling; runs on private resources, no funding).
-  - **FOSS license mandatory** (OSI/FSF-approved SPDX). ✓ TobiBoard is GPL-3.0-or-later.
+  - **FOSS license mandatory** (OSI/FSF-approved SPDX). ✓ TobiBoard is GPL-3.0-only.
   - **No proprietary components / trackers** — rejected in general, no disclosure exemption. ✗ MediaPipe blob.
   - APKs **built and signed by the developer**, taken from tagged GitHub releases (preferred). ✓ we have this.
   - Fastlane metadata in the repo. ✓ present.
@@ -61,7 +61,7 @@ IzzyOnDroid only if the M2-2 blob-free + sub-30 MB build is ever done.
 ```
 App name: TobiBoard
 Package ID: xyz.leinss.TobiBoard
-License: GPL-3.0-or-later
+License: GPL-3.0-only
 Source code: https://github.com/leinss/TobiBoard
 Release channel: GitHub Releases (signed APKs, tag vX.Y.Z, asset TobiBoard_X.Y.Z-release.apk)
 Fastlane metadata: present at fastlane/metadata/android/en-US/ (summary, description, icon,

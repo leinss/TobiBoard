@@ -80,8 +80,7 @@ Two bullets are unchanged and now carry more evidence than they did:
 - "No account, no API key required for the default LOCAL path" stays. `Defaults.kt:183,184,230`.
 - "API keys encrypted with Android Keystore, scrubbed from logs" stays, and is now verified
   rather than asserted: no `Log.*` call in `app/src/main/java` interpolates a key or token, and
-  the four calls that print a response body go through `OpenRouterClient.sanitizeForLog` and are
-  debug-gated.
+  a failed request logs its status and error code, never the response body.
 
 ## § 1 Claims to AVOID
 
@@ -133,17 +132,16 @@ it, so the post can point at `SharedNativeHandle` instead of describing a proble
 > **Runbook:** "AntiFeatures (NonFreeNet for optional cloud, NonFreeDep for the on-device
 > runtime blobs) are declared in the recipe."
 
-> **Replacement:** "The AntiFeatures are documented in `docs/fdroid/xyz.leinss.TobiBoard.yml`,
-> which is the reference recipe for a future F-Droid main submission."
+> **Replacement:** none needed once the served index carries them. Until then: "The AntiFeatures
+> are documented in `docs/fdroid/xyz.leinss.TobiBoard.yml`, which is the reference recipe for a
+> future F-Droid main submission."
 
-Reason, and this is the one worth fixing in the app rather than in the post. The recipe's own
-header says the file "is NOT consumed by this repository". The self-hosted repo is built by
-`fdroid update --create-metadata`, which generates metadata from the APK, and there is no
-`fdroid/metadata/` directory in the tree, so **the served index carries no AntiFeatures at
-all**. r/fdroid is precisely the audience that will open the index and check. Either soften the
-sentence as above, or commit `fdroid/metadata/xyz.leinss.TobiBoard.yml` carrying the two
-AntiFeature blocks so the claim becomes true. The second is better and is listed as an owner
-item below.
+Reason: the self-hosted repo used to have no app metadata, so `fdroid update --create-metadata`
+wrote a blank file and the index of v6.8.16 carries no AntiFeatures. Both are now in
+`fdroid/metadata/xyz.leinss.TobiBoard.yml`, which the same command reads. The served index
+changes with the next run of the F-Droid workflow; check
+`https://leinss.xyz/TobiBoard/repo/index-v2.json` before posting, because r/fdroid is the
+audience that opens the index.
 
 > **Runbook:** "give the exact repo-add URL + fingerprint"
 
@@ -240,9 +238,9 @@ README, the repo Sponsor button and the posts, not in `full_description.txt`.
 
 ## Owner items this raises
 
-- Commit `fdroid/metadata/xyz.leinss.TobiBoard.yml` with the two AntiFeature blocks so the
-  served index declares them, then re-run the F-Droid workflow and check the index. Until then
-  the r/fdroid post must use the softened sentence above.
+- Re-run the F-Droid workflow and check that the served index declares the two AntiFeatures from
+  `fdroid/metadata/xyz.leinss.TobiBoard.yml`. Until then the r/fdroid post must use the softened
+  sentence above.
 - Confirm the live Play track before the announcement gate is treated as open.
 - R-1 and R-2 above: create the Liberapay and GitHub Sponsors accounts. Start R-2 early, its
   review is not instant.

@@ -128,6 +128,8 @@ class SingleDictionaryFacilitator(private val dict: Dictionary) : DictionaryFaci
 
     override fun isValidSuggestionWord(word: String) = isValidSpellingWord(word)
 
+    override fun isInMainDictionary(word: String) = dict.isInDictionary(word)
+
     override fun removeWord(word: String) {}
 
     override fun addToUserDictionary(context: Context, word: String) {}

@@ -467,6 +467,69 @@ class SuggestTest {
         assertEquals(listOf("BUR", "BUT", "BIT", "BUY", "😢", "BUTTER"), result4.mSuggestedWordInfoList.map { it.mWord })
     }
 
+    @Test fun `a link with an IP address that finds only emojis does not crash`() { // https://github.com/HeliBorg/HeliBoard/issues/2082
+        val emojis = listOf(suggestion("1️⃣", 300), suggestion("4️⃣", 200), suggestion("2️⃣", 100))
+        for (words in listOf(emptyList(), listOf(suggestion("example", 50)))) {
+            val results = suggestionResults(emojis)
+            DictionaryFacilitatorImpl.includeAtLeastTwoWordSuggestions(results, arrayOf(emojis, words, null), "http://142.2")
+            assertEquals(3, results.size)
+            assert(results.containsAll(words))
+        }
+    }
+
+    @Test fun `the strip shows a typed e-mail address and not its parts`() {
+        val address = "max.muster@example.com"
+        val inStrip = { typed: String ->
+            // the strip leaves out the first word while typing
+            getSuggestedWords(false, typed, WordComposer.CAPS_MODE_OFF, SuggestedWords.INPUT_STYLE_TYPING).mSuggestedWordInfoList.drop(1)
+        }
+
+        // this is what the native lookup returns for an address that is in no dictionary
+        tapTypingSuggestions = suggestionResults(listOf(suggestion("max muster example com", 900000), suggestion("Muster", 600000)))
+        assertEquals(listOf(address), inStrip(address).map { it.mWord })
+        assertEquals(Dictionary.DICTIONARY_USER_TYPED, inStrip(address)[0].mSourceDict) // the long press offers to add it
+
+        // a known address comes first while its start is typed
+        tapTypingSuggestions = suggestionResults(listOf(suggestion(address, 900000), suggestion("max muster", 600000)))
+        assertEquals(listOf(address, "max.muster@ex"), inStrip("max.muster@ex").map { it.mWord })
+        assertEquals(listOf(address), inStrip(address).map { it.mWord })
+        assert(inStrip(address)[0].mSourceDict != Dictionary.DICTIONARY_USER_TYPED) // it is saved already
+
+        // the same for a link
+        tapTypingSuggestions = suggestionResults(listOf(suggestion("www example com", 900000), suggestion("Example", 600000)))
+        for (link in listOf("www.", "https://", "www.example.com", "http://142.2"))
+            assertEquals(listOf(link), inStrip(link).map { it.mWord })
+
+        // after going back to the word the strip shows the first word too
+        tapTypingSuggestions = suggestionResults(listOf(suggestion(address, 900000), suggestion("max muster", 600000)))
+        val result = getSuggestedWords(false, "max.muster@example.org", WordComposer.CAPS_MODE_OFF, SuggestedWords.INPUT_STYLE_RECORRECTION)
+        assertEquals(listOf("max.muster@example.org", address), result.mSuggestedWordInfoList.map { it.mWord })
+    }
+
+    @Test fun `an e-mail address is neither corrected nor capitalized`() {
+        enableAutocorrect(thresholdVeryAggressive)
+        tapTypingSuggestions = suggestionResults(listOf(suggestion("max.muster@example.com", 1900000), suggestion("Muster", 900000)))
+
+        // one letter differs from the known address
+        val typed = "max.mustor@example.com"
+        for (mode in listOf(WordComposer.CAPS_MODE_OFF, WordComposer.CAPS_MODE_MANUAL_SHIFTED)) {
+            val result = getSuggestedWords(false, typed, mode)
+            assert(!result.mWillAutoCorrect)
+            // the strip leaves out the first one, the next one is in the center
+            assertEquals(listOf(typed, typed, "max.muster@example.com"), result.mSuggestedWordInfoList.map { it.mWord })
+        }
+
+        tapTypingSuggestions = suggestionResults(listOf(suggestion("www.example.com", 1900000), suggestion("Example", 900000)))
+        val link = getSuggestedWords(false, "www.exemple.com", WordComposer.CAPS_MODE_MANUAL_SHIFTED)
+        assert(!link.mWillAutoCorrect)
+        assertEquals(listOf("www.exemple.com", "www.exemple.com", "www.example.com"), link.mSuggestedWordInfoList.map { it.mWord })
+        tapTypingSuggestions = suggestionResults(listOf(suggestion("max.muster@example.com", 1900000)))
+
+        // the first letters at the start of a sentence
+        val result = getSuggestedWords(false, "Ma", WordComposer.CAPS_MODE_OFF)
+        assert("max.muster@example.com" in result.mSuggestedWordInfoList.map { it.mWord })
+    }
+
     @Test fun `suggestions use manual caps modes`() {
         // added in https://github.com/HeliBorg/HeliBoard/pull/1807 / cb0eae695f0cbd061e5bbcc416d6e14d18d869d8
         // manual caps mode can be set any time, even if there are already suggestions
@@ -592,7 +655,7 @@ class SuggestTest {
         assertEquals(listOf("bur", "BUR", "BUT", "BIT", "BUY", "😢", "BUTTER"), result4.mSuggestedWordInfoList.map { it.mWord })
     }
 
-    private fun getSuggestedWords(gesture: Boolean, typedWord: String, shiftMode: Int): SuggestedWords {
+    private fun getSuggestedWords(gesture: Boolean, typedWord: String, shiftMode: Int, inputStyle: Int = SuggestedWords.INPUT_STYLE_NONE): SuggestedWords {
         val wc = WordComposer()
         if (gesture) wc.setBatchInputPointers(InputPointers(1))
         if (typedWord.isNotEmpty()) {
@@ -620,7 +683,7 @@ class SuggestTest {
         suggest.clearNextWordSuggestionsCache()
         return suggest.getSuggestedWords(
             wc, NgramContext.EMPTY_PREV_WORDS_INFO, Keyboard(params), Settings.getValues().mSettingsValuesForSuggestion,
-            Settings.getValues().mAutoCorrectEnabled, 0, 0
+            Settings.getValues().mAutoCorrectEnabled, inputStyle, 0
         )
     }
 

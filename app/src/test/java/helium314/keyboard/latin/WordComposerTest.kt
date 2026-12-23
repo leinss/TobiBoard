@@ -22,6 +22,7 @@ class WordComposerTest {
             LastComposedWord.NOT_A_SEPARATOR,
             null,
             WordComposer.CAPS_MODE_OFF,
+            LastComposedWord.COMMIT_TYPE_USER_TYPED_WORD,
         )
 
         val composer = WordComposer()
