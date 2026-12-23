@@ -113,6 +113,7 @@ private const val TAG = "emoji-search"
  */
 class EmojiSearchActivity : ComponentActivity() {
     private val colors = Settings.getValues().mColors
+    private val mayLearn = Settings.getValues().mayLearn() // in the field that gets the emoji, not in the search field
     private var imeOpened = false
     private var firstSearchDone = false
     private var screenHeight by Delegates.notNull<Int>()
@@ -269,7 +270,7 @@ class EmojiSearchActivity : ComponentActivity() {
             else
                 Character.toString(it.code))
 
-            KeyboardSwitcher.getInstance().emojiPalettesView.addRecentKey(it)
+            if (mayLearn) KeyboardSwitcher.getInstance().emojiPalettesView.addRecentKey(it)
         }
         startService(intent)
         super.onStop()

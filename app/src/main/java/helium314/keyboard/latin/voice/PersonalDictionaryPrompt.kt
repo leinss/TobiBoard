@@ -3,6 +3,7 @@ package helium314.keyboard.latin.voice
 
 import android.content.Context
 import android.provider.UserDictionary
+import helium314.keyboard.latin.common.containsAddress
 import helium314.keyboard.latin.utils.Log
 
 /**
@@ -12,7 +13,8 @@ import helium314.keyboard.latin.utils.Log
  *
  * Applies to both the on-device model and cloud providers (per the user's chosen scope). Cloud
  * requests therefore carry the personal-dictionary words — that is the accepted trade-off for
- * cloud text-fix; the on-device path keeps everything local.
+ * cloud text-fix; the on-device path keeps everything local. E-mail addresses and links never go
+ * to a cloud provider.
  */
 object PersonalDictionaryPrompt {
     private const val TAG = "PersonalDictionaryPrompt"
@@ -28,8 +30,9 @@ object PersonalDictionaryPrompt {
      * case-insensitively and capped at [MAX_WORDS]. Performs a ContentResolver query, so call it
      * off the main thread. Returns an empty list on any failure (missing provider, permission, etc.)
      * — text-fix must still work without the enrichment.
+     * @param withAddresses whether e-mail addresses and links are among the words
      */
-    fun readWords(context: Context): List<String> {
+    fun readWords(context: Context, withAddresses: Boolean): List<String> {
         return try {
             context.contentResolver.query(
                 UserDictionary.Words.CONTENT_URI,
@@ -43,7 +46,8 @@ object PersonalDictionaryPrompt {
                 while (!cursor.isAfterLast && seen.size < MAX_WORDS) {
                     val word = cursor.getString(wordIndex)?.trim().orEmpty()
                     // De-dup on a lowercased key but keep the original casing for the prompt.
-                    if (word.length >= MIN_WORD_LENGTH && seen.none { it.equals(word, ignoreCase = true) }) {
+                    if (word.length >= MIN_WORD_LENGTH && seen.none { it.equals(word, ignoreCase = true) }
+                        && (withAddresses || !containsAddress(word))) {
                         seen.add(word)
                     }
                     cursor.moveToNext()
@@ -69,7 +73,10 @@ object PersonalDictionaryPrompt {
         return if (systemPrompt.isBlank()) clause else "${systemPrompt.trimEnd()}\n\n$clause"
     }
 
-    /** Convenience: read the dictionary and augment in one call (does the ContentResolver read). */
-    fun augment(context: Context, systemPrompt: String): String =
-        augmentSystemPrompt(systemPrompt, readWords(context))
+    /**
+     * Convenience: read the dictionary and augment in one call (does the ContentResolver read).
+     * @param forCloud whether the prompt goes to a cloud provider
+     */
+    fun augment(context: Context, systemPrompt: String, forCloud: Boolean): String =
+        augmentSystemPrompt(systemPrompt, readWords(context, withAddresses = !forCloud))
 }

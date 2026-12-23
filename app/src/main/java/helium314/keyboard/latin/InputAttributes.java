@@ -161,7 +161,8 @@ public final class InputAttributes {
         // mInputType is the adjusted type, so adjust the new type the same way.
         return AppWorkarounds.INSTANCE.adjustInputType(editorInfo.inputType, editorInfo.packageName) == mInputType
                 && mEditorInfo != null
-                && (mEditorInfo.imeOptions & EditorInfo.IME_FLAG_FORCE_ASCII) == (editorInfo.imeOptions & EditorInfo.IME_FLAG_FORCE_ASCII);
+                && ((mEditorInfo.imeOptions ^ editorInfo.imeOptions)
+                        & (EditorInfo.IME_FLAG_FORCE_ASCII | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING)) == 0;
     }
 
     private boolean hasNoMicrophoneKeyOption() {

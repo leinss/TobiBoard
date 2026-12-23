@@ -268,7 +268,7 @@ class TextFixManager(
 
             // Make the fix aware of the user's personal dictionary so it does not "correct" their
             // custom words away. Reads the user-dictionary provider (I/O) — fine here on Dispatchers.IO.
-            val effectivePrompt = PersonalDictionaryPrompt.augment(context, prompt)
+            val effectivePrompt = PersonalDictionaryPrompt.augment(context, prompt, provider.isCloud)
 
             val client: TextFixEngine = when (provider) {
                 AiProvider.LOCAL -> helium314.keyboard.latin.voice.local.LocalLiteRtEngine(

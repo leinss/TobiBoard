@@ -345,7 +345,7 @@ public final class EmojiPalettesView extends LinearLayout
     }
 
     void addRecentKey(final Key key) {
-        if (Settings.getValues().mIncognitoModeEnabled) {
+        if (!Settings.getValues().mayLearn()) {
             // We do not want to log recent keys while being in incognito
             return;
         }

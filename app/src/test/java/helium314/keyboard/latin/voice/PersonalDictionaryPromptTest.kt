@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package helium314.keyboard.latin.voice
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import helium314.keyboard.TestUserDictionary
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
+@RunWith(RobolectricTestRunner::class)
 class PersonalDictionaryPromptTest {
     private val base = "Fix spelling and grammar."
 
@@ -35,5 +41,20 @@ class PersonalDictionaryPromptTest {
         assertTrue(result.contains("Leinss"))
         // No leading blank lines when there is no base prompt.
         assertEquals(result, result.trim())
+    }
+
+    @Test
+    fun addressesAndLinksDoNotGoToACloudProvider() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val addresses = List(PersonalDictionaryPrompt.MAX_WORDS) { "max$it@example.com" } +
+            listOf("example.com", "www.example.com", "https://example.com/a?b=c", "ftp://example.com", "Max max@example.com")
+        TestUserDictionary.install(addresses + listOf("TobiBoard", "@tobi", "km/h", "z.B."))
+
+        // the addresses do not count towards the limit either
+        assertEquals(
+            PersonalDictionaryPrompt.augmentSystemPrompt(base, listOf("TobiBoard", "@tobi", "km/h", "z.B.")),
+            PersonalDictionaryPrompt.augment(context, base, forCloud = true),
+        )
+        assertTrue(PersonalDictionaryPrompt.augment(context, base, forCloud = false).contains("max0@example.com"))
     }
 }
