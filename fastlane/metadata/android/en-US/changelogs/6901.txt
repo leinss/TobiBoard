@@ -3,4 +3,5 @@
 - A saved API key can be removed, and keys no longer reach the log.
 - Text fix keeps your text when a reply is cut off.
 - Deleted clips stay deleted.
+- Clipboard history is now encrypted, old clips too. Until 6.8.16 it was stored as plain text.
 - Based on the latest upstream keyboard, with 20 releases of fixes.
