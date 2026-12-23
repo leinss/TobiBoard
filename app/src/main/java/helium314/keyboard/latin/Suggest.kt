@@ -82,7 +82,11 @@ class Suggest(private val mDictionaryFacilitator: DictionaryFacilitator) {
         val capsMode = getCapsModeForTyping(wordComposer, keyboard)
         val suggestionsContainer = ArrayList(suggestionResults)
         capitalizeAndAddTrailingSingleQuotes(suggestionsContainer, capsMode, trailingSingleQuotesCount, mDictionaryFacilitator.mainLocale)
-        val capitalizedTypedWord = if (looksLikeEmailAddress(typedWordString)) typedWordString
+        val isEmailAddress = looksLikeEmailAddress(typedWordString)
+        // The lookup reads "@" and "." as spaces and finds "max muster example com" for an address.
+        // Only another address can take the place of an address.
+        if (isEmailAddress) suggestionsContainer.removeAll { !looksLikeEmailAddress(it.mWord) }
+        val capitalizedTypedWord = if (isEmailAddress) typedWordString
             else capitalize(typedWordString, capsMode, mDictionaryFacilitator.mainLocale)
 
         // store the original SuggestedWordInfo for typed word, as it will be removed
@@ -109,6 +113,8 @@ class Suggest(private val mDictionaryFacilitator: DictionaryFacilitator) {
             firstOccurrenceOfTypedWordInSuggestions,
             typedWordFirstOccurrenceWordInfo
         )
+        val completesEmailAddress = isEmailAddress
+            && suggestionsContainer.firstOrNull()?.mWord?.startsWith(typedWordString, ignoreCase = true) == true
         val typedWordInfo = SuggestedWordInfo(typedWordString, "", SuggestedWordInfo.MAX_SCORE,
             SuggestedWordInfo.KIND_TYPED, typedWordFirstOccurrenceWordInfo?.mSourceDict ?: Dictionary.DICTIONARY_USER_TYPED,
             SuggestedWordInfo.NOT_AN_INDEX , SuggestedWordInfo.NOT_A_CONFIDENCE)
@@ -130,12 +136,15 @@ class Suggest(private val mDictionaryFacilitator: DictionaryFacilitator) {
 
         // If there is an incoming autocorrection, make sure typed word is shown, so user is able to override it.
         // Otherwise, if the relevant setting is enabled, show the typed word in the middle.
+        // An e-mail address is always shown, so user is able to save it. A known address that goes on after it comes first.
         val typedWordWasCapitalized = capitalizedTypedWord != typedWordString
         val correctToCapitalizedWord = typedWordWasCapitalized && isCorrectionEnabled
             && !wordComposer.isCursorFrontOrMiddleOfComposingWord && typedWordString.drop(1).none { it.isUpperCase() }
-        val indexOfTypedWord = 1 + if (hasAutoCorrection) SuggestedWords.INDEX_OF_AUTO_CORRECTION else SuggestedWords.INDEX_OF_TYPED_WORD
+        val indexOfTypedWord = 1 + if (hasAutoCorrection || completesEmailAddress) SuggestedWords.INDEX_OF_AUTO_CORRECTION
+            else SuggestedWords.INDEX_OF_TYPED_WORD
         if (
             (hasAutoCorrection
+                || (isEmailAddress && inputStyle != SuggestedWords.INPUT_STYLE_RECORRECTION) // shows the typed word anyway
                 || (Settings.getValues().mCenterSuggestionTextToEnter && !wordComposer.isResumed)
                 || typedWordWasCapitalized
             ) && suggestionsList.size >= indexOfTypedWord && capitalizedTypedWord.isNotEmpty()) {

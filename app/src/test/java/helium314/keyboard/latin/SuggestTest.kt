@@ -467,6 +467,29 @@ class SuggestTest {
         assertEquals(listOf("BUR", "BUT", "BIT", "BUY", "😢", "BUTTER"), result4.mSuggestedWordInfoList.map { it.mWord })
     }
 
+    @Test fun `the strip shows a typed e-mail address and not its parts`() {
+        val address = "max.muster@example.com"
+        val inStrip = { typed: String ->
+            // the strip leaves out the first word while typing
+            getSuggestedWords(false, typed, WordComposer.CAPS_MODE_OFF, SuggestedWords.INPUT_STYLE_TYPING).mSuggestedWordInfoList.drop(1)
+        }
+
+        // this is what the native lookup returns for an address that is in no dictionary
+        tapTypingSuggestions = suggestionResults(listOf(suggestion("max muster example com", 900000), suggestion("Muster", 600000)))
+        assertEquals(listOf(address), inStrip(address).map { it.mWord })
+        assertEquals(Dictionary.DICTIONARY_USER_TYPED, inStrip(address)[0].mSourceDict) // the long press offers to add it
+
+        // a known address comes first while its start is typed
+        tapTypingSuggestions = suggestionResults(listOf(suggestion(address, 900000), suggestion("max muster", 600000)))
+        assertEquals(listOf(address, "max.muster@ex"), inStrip("max.muster@ex").map { it.mWord })
+        assertEquals(listOf(address), inStrip(address).map { it.mWord })
+        assert(inStrip(address)[0].mSourceDict != Dictionary.DICTIONARY_USER_TYPED) // it is saved already
+
+        // after going back to the word the strip shows the first word too
+        val result = getSuggestedWords(false, "max.muster@example.org", WordComposer.CAPS_MODE_OFF, SuggestedWords.INPUT_STYLE_RECORRECTION)
+        assertEquals(listOf("max.muster@example.org", address), result.mSuggestedWordInfoList.map { it.mWord })
+    }
+
     @Test fun `an e-mail address is neither corrected nor capitalized`() {
         enableAutocorrect(thresholdVeryAggressive)
         tapTypingSuggestions = suggestionResults(listOf(suggestion("max.muster@example.com", 1900000), suggestion("Muster", 900000)))
@@ -476,7 +499,8 @@ class SuggestTest {
         for (mode in listOf(WordComposer.CAPS_MODE_OFF, WordComposer.CAPS_MODE_MANUAL_SHIFTED)) {
             val result = getSuggestedWords(false, typed, mode)
             assert(!result.mWillAutoCorrect)
-            assertEquals(listOf(typed, "max.muster@example.com", "Muster"), result.mSuggestedWordInfoList.map { it.mWord })
+            // the strip leaves out the first one, the next one is in the center
+            assertEquals(listOf(typed, typed, "max.muster@example.com"), result.mSuggestedWordInfoList.map { it.mWord })
         }
 
         // the first letters at the start of a sentence
@@ -609,7 +633,7 @@ class SuggestTest {
         assertEquals(listOf("bur", "BUR", "BUT", "BIT", "BUY", "😢", "BUTTER"), result4.mSuggestedWordInfoList.map { it.mWord })
     }
 
-    private fun getSuggestedWords(gesture: Boolean, typedWord: String, shiftMode: Int): SuggestedWords {
+    private fun getSuggestedWords(gesture: Boolean, typedWord: String, shiftMode: Int, inputStyle: Int = SuggestedWords.INPUT_STYLE_NONE): SuggestedWords {
         val wc = WordComposer()
         if (gesture) wc.setBatchInputPointers(InputPointers(1))
         if (typedWord.isNotEmpty()) {
@@ -637,7 +661,7 @@ class SuggestTest {
         suggest.clearNextWordSuggestionsCache()
         return suggest.getSuggestedWords(
             wc, NgramContext.EMPTY_PREV_WORDS_INFO, Keyboard(params), Settings.getValues().mSettingsValuesForSuggestion,
-            Settings.getValues().mAutoCorrectEnabled, 0, 0
+            Settings.getValues().mAutoCorrectEnabled, inputStyle, 0
         )
     }
 
