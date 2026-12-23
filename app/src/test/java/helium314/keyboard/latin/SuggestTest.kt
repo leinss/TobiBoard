@@ -467,6 +467,16 @@ class SuggestTest {
         assertEquals(listOf("BUR", "BUT", "BIT", "BUY", "😢", "BUTTER"), result4.mSuggestedWordInfoList.map { it.mWord })
     }
 
+    @Test fun `a link with an IP address that finds only emojis does not crash`() { // https://github.com/HeliBorg/HeliBoard/issues/2082
+        val emojis = listOf(suggestion("1️⃣", 300), suggestion("4️⃣", 200), suggestion("2️⃣", 100))
+        for (words in listOf(emptyList(), listOf(suggestion("example", 50)))) {
+            val results = suggestionResults(emojis)
+            DictionaryFacilitatorImpl.includeAtLeastTwoWordSuggestions(results, arrayOf(emojis, words, null), "http://142.2")
+            assertEquals(3, results.size)
+            assert(results.containsAll(words))
+        }
+    }
+
     @Test fun `the strip shows a typed e-mail address and not its parts`() {
         val address = "max.muster@example.com"
         val inStrip = { typed: String ->
@@ -485,7 +495,13 @@ class SuggestTest {
         assertEquals(listOf(address), inStrip(address).map { it.mWord })
         assert(inStrip(address)[0].mSourceDict != Dictionary.DICTIONARY_USER_TYPED) // it is saved already
 
+        // the same for a link
+        tapTypingSuggestions = suggestionResults(listOf(suggestion("www example com", 900000), suggestion("Example", 600000)))
+        for (link in listOf("www.", "https://", "www.example.com", "http://142.2"))
+            assertEquals(listOf(link), inStrip(link).map { it.mWord })
+
         // after going back to the word the strip shows the first word too
+        tapTypingSuggestions = suggestionResults(listOf(suggestion(address, 900000), suggestion("max muster", 600000)))
         val result = getSuggestedWords(false, "max.muster@example.org", WordComposer.CAPS_MODE_OFF, SuggestedWords.INPUT_STYLE_RECORRECTION)
         assertEquals(listOf("max.muster@example.org", address), result.mSuggestedWordInfoList.map { it.mWord })
     }
@@ -502,6 +518,12 @@ class SuggestTest {
             // the strip leaves out the first one, the next one is in the center
             assertEquals(listOf(typed, typed, "max.muster@example.com"), result.mSuggestedWordInfoList.map { it.mWord })
         }
+
+        tapTypingSuggestions = suggestionResults(listOf(suggestion("www.example.com", 1900000), suggestion("Example", 900000)))
+        val link = getSuggestedWords(false, "www.exemple.com", WordComposer.CAPS_MODE_MANUAL_SHIFTED)
+        assert(!link.mWillAutoCorrect)
+        assertEquals(listOf("www.exemple.com", "www.exemple.com", "www.example.com"), link.mSuggestedWordInfoList.map { it.mWord })
+        tapTypingSuggestions = suggestionResults(listOf(suggestion("max.muster@example.com", 1900000)))
 
         // the first letters at the start of a sentence
         val result = getSuggestedWords(false, "Ma", WordComposer.CAPS_MODE_OFF)

@@ -9,6 +9,7 @@ import android.Manifest
 import android.content.Context
 import android.provider.UserDictionary
 import android.util.LruCache
+import androidx.annotation.VisibleForTesting
 import helium314.keyboard.keyboard.Keyboard
 import helium314.keyboard.keyboard.emoji.SupportedEmojis
 import helium314.keyboard.latin.DictionaryFacilitator.DictionaryInitializationListener
@@ -808,7 +809,8 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
         }
 
         /** Include at least two non-emoji, non-typed word results if possible, so that the first two shown suggestions can be non-emoji */
-        private fun includeAtLeastTwoWordSuggestions(
+        @VisibleForTesting
+        internal fun includeAtLeastTwoWordSuggestions(
             suggestionResults: SuggestionResults,
             suggestionsArray: Array<List<SuggestedWordInfo>?>,
             typedWord: String
