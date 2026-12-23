@@ -993,6 +993,8 @@ public class LatinIME extends InputMethodService implements
             Toast.makeText(this, R.string.text_fix_error_selection_changed, Toast.LENGTH_LONG).show();
             return;
         }
+        // commitText would replace only the word that is still composing
+        mInputLogic.finishInput();
         if (wholeField) {
             // No selection was made: select the entire field, then commitText replaces it.
             mInputLogic.mConnection.setSelection(0, current.length());
@@ -1100,6 +1102,8 @@ public class LatinIME extends InputMethodService implements
             Toast.makeText(this, R.string.voice_undo_nothing, Toast.LENGTH_SHORT).show();
             return;
         }
+        // the last word can be composing again, and the text field deletes only text before that word
+        mInputLogic.finishInput();
         mInputLogic.mConnection.deleteTextBeforeCursor(inserted.length());
         if (restore != null && !restore.isEmpty()) {
             mInputLogic.mConnection.commitText(restore, 1);

@@ -1454,6 +1454,46 @@ class InputLogicTest {
         }
     }
 
+    // --- text fix and dictation ---
+
+    @Test fun aTextFixReplacesTheWholeFieldWhileAWordIsComposing() {
+        val field = RealField()
+        field.type("Hallo Wlt")
+        assertEquals("Wlt", composer.typedWord)
+        setPrivateField("mPendingTextFixOriginal", "Hallo Wlt")
+        setPrivateField("mPendingTextFixProposed", "Hallo Welt")
+        setPrivateField("mPendingTextFixWholeField", true)
+        field.act { callPrivateMethod("commitTextFixReplacement") }
+        assertEquals("Hallo Welt", field.text)
+        field.type(" so")
+        assertEquals("Hallo Welt so", field.text)
+        field.close()
+    }
+
+    @Test fun undoRemovesADictationThatEndsInAWord() {
+        for ((before, restored) in listOf("so " to "", "" to "", "so " to "drei")) {
+            val field = RealField()
+            field.type(before)
+            field.act { latinIME.onTextInput("eins zwei") }
+            handleMessages()
+            assertEquals("zwei", composer.typedWord) // it can be corrected, like any word before the cursor
+            setPrivateField("mUndoInserted", "eins zwei")
+            setPrivateField("mUndoRestore", restored)
+            field.act { callPrivateMethod("performUndo") }
+            assertEquals(before + restored, field.text)
+            field.type("a")
+            assertEquals(before + restored + "a", field.text)
+            field.close()
+        }
+    }
+
+    private fun setPrivateField(name: String, value: Any) =
+        LatinIME::class.java.getDeclaredField(name).apply { isAccessible = true }.set(latinIME, value)
+
+    private fun callPrivateMethod(name: String) {
+        LatinIME::class.java.getDeclaredMethod(name).apply { isAccessible = true }.invoke(latinIME)
+    }
+
     // --- a field that asks for no suggestions ---
 
     @Test fun aFieldThatAsksForNoSuggestionsShowsThemByDefault() {
