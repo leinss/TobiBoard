@@ -339,10 +339,9 @@ public final class WordComposer {
         return mTypedWordCache.toString();
     }
 
-    /** the part of the typed word that is before the cursor */
-    public String getTypedWordBeforeCursor() {
-        final String word = getTypedWord();
-        return word.substring(0, word.offsetByCodePoints(0, mCursorPositionWithinWord));
+    /** how many java chars of the typed word are before the cursor */
+    public int getLengthBeforeCursor() {
+        return getTypedWord().offsetByCodePoints(0, mCursorPositionWithinWord);
     }
 
     /**

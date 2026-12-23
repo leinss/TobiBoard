@@ -1121,6 +1121,13 @@ class InputLogicTest {
         field.type("om")
         assertEquals("Hallo exam.com", field.text)
         field.close()
+
+        val shorter = RealField()
+        shorter.type("mail")
+        shorter.changeText("m")
+        shorter.act { swipeSpaceBar(-1) }
+        assertEquals("m", connection.getTextBeforeCursor(100, 0).toString())
+        shorter.close()
     }
 
     @Test fun aPickedSuggestionStaysInAnAddress() {
@@ -1203,6 +1210,11 @@ class InputLogicTest {
         assertEquals("an maxa so", field.text)
         field.close()
 
+        val noAtSign = RealField(InputFilter { source, start, end, _, _, _ -> if ('@' in source.substring(start, end)) "" else null })
+        noAtSign.type("an max.muster@so")
+        assertEquals("an max.musterso", noAtSign.text) // also what was committed before
+        noAtSign.close()
+
         val upperCase = RealField(InputFilter.AllCaps())
         upperCase.type("max@so.de max.muster@so ")
         assertEquals("MAX@SO.DE MAX.MUSTER@SO ", upperCase.text)
@@ -1277,15 +1289,16 @@ class InputLogicTest {
     /**
      * Types random keys, moves the cursor and picks suggestions, and compares the field with a plain string
      * after each step. A correction only changes the case here, so nothing else may differ.
-     * TOBIBOARD_RANDOM_SECONDS sets how long it runs.
+     * TOBIBOARD_RANDOM_SECONDS sets how long it runs, TOBIBOARD_RANDOM_SEED the first seed.
      */
     @Test fun randomTypingLosesAndDoublesNothing() {
         ShadowLog.stream = null
         val seconds = System.getenv("TOBIBOARD_RANDOM_SECONDS")?.toLong()
         val end = System.nanoTime() + (seconds ?: 0) * 1_000_000_000
-        var seed = System.getenv("TOBIBOARD_RANDOM_SEED")?.toInt() ?: 0
+        val firstSeed = System.getenv("TOBIBOARD_RANDOM_SEED")?.toInt() ?: 0
+        var seed = firstSeed
         val found = linkedMapOf<String, String>()
-        while (if (seconds == null) seed < 3000 else System.nanoTime() < end) {
+        while (if (seconds == null) seed - firstSeed < 3000 else System.nanoTime() < end) {
             val random = Random(seed++)
             val setup = RandomSetup(random)
             var steps = randomSteps(random)
@@ -1303,8 +1316,9 @@ class InputLogicTest {
             }
             found.putIfAbsent(steps.joinToString(" "), "$setup: $fault")
         }
-        println("random typing: $seed sequences, ${found.size} different faults")
-        assertTrue(found.isEmpty(), found.entries.take(40).joinToString("\n", "$seed sequences, ${found.size} faults\n") { "${it.key}   ${it.value}" })
+        val count = seed - firstSeed
+        println("random typing: $count sequences, ${found.size} different faults")
+        assertTrue(found.isEmpty(), found.entries.take(40).joinToString("\n", "$count sequences, ${found.size} faults\n") { "${it.key}   ${it.value}" })
     }
 
     private class RandomSetup(random: Random) {
@@ -1649,7 +1663,8 @@ class InputLogicTest {
                 override fun setComposingText(text: CharSequence, newCursorPosition: Int) = super.commitText(text.toString().uppercase(), newCursorPosition)
             }
         })
-        field.type("hello you")
+        // fast, before the field reports a new cursor position
+        for (char in "hello you") latinIME.onEvent(Event.createEventForCodePointFromUnknownSource(char.code))
         assertEquals("Hello you", field.text)
         field.close()
     }

@@ -910,16 +910,15 @@ public final class RichInputConnection implements PrivateCommandPerformer {
 
     /**
      * A cursor move reloads the whole text as committed text. When the cursor is still in the composing word,
-     * {@code wordBeforeCursor} is the part of the composing text before it.
+     * {@code length} characters of that word are before it, and they are composing text.
      */
-    public void setComposingTextAfterCursorMove(final String wordBeforeCursor) {
+    public void restoreComposingTextAfterCursorMove(final int length) {
         synchronized (mCacheLock) {
-            final int start = mCommittedTextBeforeComposingText.length() - wordBeforeCursor.length();
-            if (start < 0 || !wordBeforeCursor.contentEquals(mCommittedTextBeforeComposingText.subSequence(start, start + wordBeforeCursor.length())))
-                return; // the app has changed the text
-            mCommittedTextBeforeComposingText.setLength(start);
+            final int start = mCommittedTextBeforeComposingText.length() - length;
+            if (start < 0) return; // the app has deleted text
             mComposingText.setLength(0);
-            mComposingText.append(wordBeforeCursor);
+            mComposingText.append(mCommittedTextBeforeComposingText, start, start + length);
+            mCommittedTextBeforeComposingText.setLength(start);
         }
     }
 

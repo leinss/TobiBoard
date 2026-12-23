@@ -480,7 +480,7 @@ public final class InputLogic {
             // position so that it can update its caches.
             mConnection.resetCachesUponCursorMoveAndReturnSuccess(
                     newSelStart, newSelEnd, false /* shouldFinishComposition */);
-            mConnection.setComposingTextAfterCursorMove(mWordComposer.getTypedWordBeforeCursor());
+            mConnection.restoreComposingTextAfterCursorMove(mWordComposer.getLengthBeforeCursor());
         }
 
         // The cursor has been moved : we now accept to perform recapitalization
@@ -498,7 +498,7 @@ public final class InputLogic {
         if (!mWordComposer.moveCursorByAndReturnIfInsideComposingWord(distance)) return false;
         final int position = mConnection.getExpectedSelectionStart() + distance;
         mConnection.setSelection(position, position);
-        mConnection.setComposingTextAfterCursorMove(mWordComposer.getTypedWordBeforeCursor());
+        mConnection.restoreComposingTextAfterCursorMove(mWordComposer.getLengthBeforeCursor());
         return true;
     }
 
