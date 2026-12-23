@@ -7,6 +7,7 @@
 package helium314.keyboard.latin.personalization;
 
 import android.content.Context;
+import helium314.keyboard.latin.AppUpgradeKt;
 import helium314.keyboard.latin.utils.Log;
 
 import androidx.annotation.NonNull;
@@ -68,6 +69,7 @@ public class PersonalizationHelper {
                 Log.e(TAG, "context.getFilesDir() returned null.");
                 return;
             }
+            AppUpgradeKt.deleteOrphanedLearnedWords(filesDir);
             final boolean filesDeleted = FileUtils.deleteFilteredFiles(
                     filesDir, new DictFilter(UserHistoryDictionary.NAME));
             if (!filesDeleted) {

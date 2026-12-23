@@ -5,19 +5,20 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import helium314.keyboard.latin.utils.Log
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
 /** What [ClipboardCipher.writeMode] decided this device does with new clips. */
 internal enum class ClipboardWriteMode {
-    /** A key exists: clips are stored as ciphertext, and a failure to encrypt drops the clip. */
+    /** A key exists: clips are stored as ciphertext, and a clip that fails to encrypt is not stored. */
     ENCRYPT,
 
     /** No keystore at all (below API 23): plaintext is the documented degradation. */
     PLAINTEXT,
 
-    /** A keystore that cannot produce a key: the clip is dropped rather than stored readable. */
+    /** A keystore that cannot produce a key: the clip is not stored rather than stored readable. */
     REFUSE,
 }
 
@@ -35,8 +36,15 @@ internal interface ClipboardEncryption {
 
     fun encrypt(plaintext: String): String?
 
+    /**
+     * Returns the text, or null when it cannot be read now: the keystore can fail for a moment.
+     * Throws [DamagedClipException] when this key can never read [encoded].
+     */
     fun decrypt(encoded: String): String?
 }
+
+/** The stored text is no ciphertext of this key: wrong format, or its authentication tag does not match. */
+internal class DamagedClipException(cause: Throwable? = null) : GeneralSecurityException(cause)
 
 /**
  * Encrypts clipboard-history text and annotations at rest with an AES-256-GCM key held in the
@@ -52,8 +60,8 @@ internal interface ClipboardEncryption {
  * keystore that cannot produce a key is broken, and storing the clip in the clear there would
  * quietly contradict what the app tells users. [writeMode] splits them: only the first stores
  * plaintext, the second refuses the clip. Either way [ClipboardDao] tells the user once rather than
- * degrading in silence, and once a key exists an encryption *failure* drops the clip rather than
- * writing it in the clear — see [storedValue].
+ * degrading in silence, and once a key exists an encryption *failure* keeps the clip in memory only
+ * rather than writing it in the clear — see [storedValue].
  */
 internal object ClipboardCipher : ClipboardEncryption {
     private const val TAG = "ClipboardCipher"
@@ -81,11 +89,11 @@ internal object ClipboardCipher : ClipboardEncryption {
     }
 
     /**
-     * Decides what to write for one clipboard field, or null for "write nothing, drop the clip".
+     * Decides what to write for one clipboard field, or null for "write nothing, keep it in memory only".
      *
      * The app tells users the clipboard history is encrypted, so a keystore that is present but
      * fails must not quietly downgrade to plaintext: that produced a row flagged `ENCRYPTED = 0`
-     * holding readable text, with nothing shown to the user. Losing a clip is the intended trade.
+     * holding readable text, with nothing shown to the user. Losing it at the next restart is the intended trade.
      *
      * @param encryptionExpected whether this device produced a key at all ([isAvailable]). When it
      *                           is false there is no key to fail with, so plaintext is the
@@ -121,22 +129,29 @@ internal object ClipboardCipher : ClipboardEncryption {
         }
     }
 
-    /** Returns the plaintext or null if the value can't be decrypted (key lost / corrupt row). */
     override fun decrypt(encoded: String): String? {
         val k = key() ?: return null
         return try {
             GcmCodec.decrypt(k, encoded)
+        } catch (e: DamagedClipException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "decrypt failed", e)
             null
         }
     }
 
+    /**
+     * The stored key, or a new one when there is none. getKey() and not getEntry(): getEntry() also
+     * returns null for an error of the Keystore, and generating a key then replaces the stored one,
+     * which makes every clip unreadable. Synchronized, so that two threads do not both make a key.
+     */
+    @Synchronized
     private fun key(): SecretKey? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
         return try {
             val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-            (keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey ?: generateKey()
+            keyStore.getKey(KEY_ALIAS, null) as? SecretKey ?: generateKey()
         } catch (e: Exception) {
             Log.e(TAG, "keystore unavailable", e)
             null

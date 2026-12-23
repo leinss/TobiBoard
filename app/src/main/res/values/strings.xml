@@ -284,12 +284,12 @@
     <string name="clipboard_history_disabled_hint">Clipboard history is off.\nTap to turn it on.</string>
     <!-- Shown in the empty clipboard view when history is on but nothing has been saved yet -->
     <string name="clipboard_history_empty_hint">Copy text while the keyboard is open to save it here.</string>
-    <!-- Shown once when a copied item could not be encrypted and was therefore not saved -->
-    <string name="clipboard_encryption_failed">Clipboard history could not encrypt this item, so it was not saved</string>
+    <!-- Shown once when a copied item could not be encrypted, so it is not saved and only stays until the keyboard restarts -->
+    <string name="clipboard_encryption_failed">Clipboard history could not encrypt this item, so it is only kept until the keyboard restarts</string>
     <!-- Shown once when the device keystore cannot provide a key, so clips are stored unencrypted -->
     <string name="clipboard_encryption_unavailable">This device cannot encrypt clipboard history, so it is stored unencrypted</string>
-    <!-- Shown once when the device has a keystore but it cannot provide a key, so nothing is saved -->
-    <string name="clipboard_encryption_broken">This device\'s keystore is not working, so clipboard history cannot be saved</string>
+    <!-- Shown once when the device has a keystore but it cannot provide a key, so nothing is saved permanently -->
+    <string name="clipboard_encryption_broken">This device\'s keystore is not working, so clipboard history is only kept until the keyboard restarts</string>
     <!-- Shown once when stored clips can no longer be decrypted and had to be removed -->
     <string name="clipboard_entries_unreadable"><xliff:g id="count">%1$d</xliff:g> clipboard entries could no longer be decrypted and were removed</string>
     <!-- Same, but the rows were kept: the key could not be shown to work, so the failure may be temporary -->
