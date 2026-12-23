@@ -685,8 +685,10 @@ public final class InputLogic {
         mSuggestedWords = suggestedWords;
         final boolean newAutoCorrectionIndicator = suggestedWords.mWillAutoCorrect;
 
-        // Put a blue underline to a word in TextView which will be auto-corrected.
-        if (mIsAutoCorrectionIndicatorOn != newAutoCorrectionIndicator && mWordComposer.isComposingWord()) {
+        // Put a blue underline to a word in TextView which will be auto-corrected. This moves the cursor to the
+        // end of the word, so not when the user has put it somewhere else in the word.
+        if (mIsAutoCorrectionIndicatorOn != newAutoCorrectionIndicator && mWordComposer.isComposingWord()
+                && !mWordComposer.isCursorFrontOrMiddleOfComposingWord()) {
             mIsAutoCorrectionIndicatorOn = newAutoCorrectionIndicator;
             final CharSequence textWithUnderline = getTextWithUnderline(mWordComposer.getTypedWord());
             // TODO: when called from an updateSuggestionStrip() call that results from a posted

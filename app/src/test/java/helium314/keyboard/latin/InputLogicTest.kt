@@ -1100,6 +1100,20 @@ class InputLogicTest {
         field.close()
     }
 
+    @Test fun aLateCorrectionDoesNotMoveTheCursor() {
+        currentInputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
+        val field = RealField()
+        field.type("wrod")
+        field.act { swipeSpaceBar(-2) }
+        val typed = SuggestedWordInfo("wrod", "", 0, 0, null, 0, 0)
+        val corrected = SuggestedWordInfo("word", "", 0, 0, null, 0, 0)
+        inputLogic.setSuggestedWords(SuggestedWords(ArrayList(listOf(typed, corrected)), null, typed, false, true, false, 0, 0))
+        assertEquals(2, field.cursor)
+        field.type("a")
+        assertEquals("wraod", field.text)
+        field.close()
+    }
+
     @Test fun aTextThatTheAppChangedIsNotDoubled() {
         val field = RealField()
         field.type("Hallo example.c")
@@ -1371,8 +1385,8 @@ class InputLogicTest {
                             field.act { latinIME.pickSuggestionManually(SuggestedWordInfo(word, "", 0, 0, null, 0, 0)) }
                         }
                         step == "CORRECT" -> {
-                            if (!composer.isComposingWord || composer.isResumed || composer.isCursorFrontOrMiddleOfComposingWord
-                                || !settingsValues.mAutoCorrectEnabled || looksLikeAddress(composer.typedWord)) continue
+                            if (!composer.isComposingWord || composer.isResumed || !settingsValues.mAutoCorrectEnabled
+                                || looksLikeAddress(composer.typedWord)) continue
                             val typed = SuggestedWordInfo(composer.typedWord, "", 0, 0, null, 0, 0)
                             val corrected = SuggestedWordInfo(composer.typedWord.uppercase(), "", 0, 0, null, 0, 0)
                             inputLogic.setSuggestedWords(SuggestedWords(ArrayList(listOf(typed, corrected)), null, typed, false, true, false, 0, 0))
