@@ -68,6 +68,9 @@ public final class RichInputConnection implements PrivateCommandPerformer {
     private static final int MAX_EMAIL_ADDRESS_LENGTH = 254;
     private static final int INVALID_CURSOR_POSITION = -1;
 
+    /** The last character of a composing text that the field did not have when it was checked, or null. */
+    @Nullable private Character mMissingCharacter;
+
     /**
      * The amount of time a {@link #reloadTextCache} call needs to take for the keyboard to enter
      * the {@link #hasSlowInputConnection} state.
@@ -166,6 +169,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
     }
 
     public void onStartInput() {
+        mMissingCharacter = null;
         mLastSlowInputConnectionTime = -SLOW_INPUTCONNECTION_PERSIST_MS;
     }
 
@@ -821,6 +825,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
             if (DebugFlags.DEBUG_ENABLED)
                 Log.d(TAG, "setting composing text of length "+text.length()); // don't log actual text
             mIC.setComposingText(text, newCursorPosition);
+            mMissingCharacter = null;
             if (!Settings.getValues().mInputAttributes.mShouldShowSuggestions && text.length() > 0) {
                 // We have a field that disables suggestions, but still committed text is set.
                 // This might lead to weird bugs (e.g. https://github.com/HeliBorg/HeliBoard/issues/225), so better do
@@ -829,12 +834,27 @@ public final class RichInputConnection implements PrivateCommandPerformer {
                 final CharSequence lastChar = mIC.getTextBeforeCursor(1, 0);
                 if (lastChar == null || lastChar.length() == 0 || text.charAt(text.length() - 1) != lastChar.charAt(0)) {
                     Log.w(TAG, "setComposingText sanity check failed in a no-suggestions field");
+                    mMissingCharacter = text.charAt(text.length() - 1);
                     return false;
                 }
             }
         }
         if (DEBUG_PREVIOUS_TEXT) checkConsistencyForDebug();
         return true;
+    }
+
+    /**
+     * Whether the field did not take over the last composing text. {@link #setComposingText} fails also when
+     * the field is only late, so this reads the text again. Call it at the next key, before the text changes.
+     */
+    public boolean hasLostComposingText() {
+        final Character missingCharacter = mMissingCharacter;
+        mMissingCharacter = null;
+        if (missingCharacter == null) return false;
+        mIC = mParent.getCurrentInputConnection();
+        if (!isConnected()) return false;
+        final CharSequence lastChar = mIC.getTextBeforeCursor(1, 0);
+        return lastChar != null && (lastChar.length() == 0 || lastChar.charAt(0) != missingCharacter);
     }
 
     /**

@@ -258,6 +258,7 @@ public final class InputLogic {
      */
     public InputTransaction onTextInput(final SettingsValues settingsValues, final Event event,
             final int keyboardShiftMode, final LatinIME.UIHandler handler) {
+        stopComposingIfFieldLosesText(settingsValues);
         final String rawText = event.getTextToCommit().toString();
         final InputTransaction inputTransaction = new InputTransaction(settingsValues, event,
                 SystemClock.uptimeMillis(), mSpaceState,
@@ -503,6 +504,7 @@ public final class InputLogic {
             final String currentKeyboardScript, final LatinIME.UIHandler handler) {
         mWordBeingCorrectedByCursor = null;
         mJustRevertedACommit = false;
+        stopComposingIfFieldLosesText(settingsValues);
         final Event processedEvent = mWordComposer.processEvent(event);
         final InputTransaction inputTransaction = new InputTransaction(settingsValues,
                 processedEvent, SystemClock.uptimeMillis(), mSpaceState,
@@ -2804,6 +2806,18 @@ public final class InputLogic {
             final int newCursorPosition) {
         setComposingTextInternalWithBackgroundColor(newComposingText, newCursorPosition,
                 Color.TRANSPARENT, newComposingText.length());
+    }
+
+    /**
+     * Some fields that ask for no suggestions cannot handle a composing text. When the last one did not
+     * arrive, commits each character from now on and shows no suggestions, as the app asked.
+     */
+    private void stopComposingIfFieldLosesText(final SettingsValues settingsValues) {
+        if (!mConnection.hasLostComposingText()) return;
+        Log.w(TAG, "The field lost the composing text, no suggestions until the next field");
+        settingsValues.stopOverridingNoSuggestions();
+        resetEntireInputState(mConnection.getExpectedSelectionStart(), mConnection.getExpectedSelectionEnd(), true);
+        mConnection.tryFixIncorrectCursorPosition();
     }
 
     /**

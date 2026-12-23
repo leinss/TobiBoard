@@ -740,6 +740,45 @@ class InputLogicTest {
         }
     }
 
+    @Test fun aFieldThatLosesTheComposingTextGetsNoSuggestionsAnyMore() {
+        setInputType(noSuggestionsField)
+        losesComposingText = true
+        latinIME.onEvent(Event.createEventForCodePointFromUnknownSource('h'.code))
+        handleMessages()
+        assertTrue(settingsValues.needsToLookupSuggestions()) // the field may only be late
+        assertEquals("", text)
+
+        chainInput("ello you")
+        assertFalse(settingsValues.needsToLookupSuggestions())
+        assertFalse(settingsValues.isSuggestionsEnabledPerUserSettings)
+        assertEquals("ello you", text) // nothing is lost or doubled after the first letter
+        assertEquals("", composingText)
+        functionalKeyPress(KeyCode.DELETE)
+        input(".com")
+        assertEquals("ello yo.com", text)
+        restartInput() // for example after a rotation
+        chainInput("a")
+        assertEquals("", composingText)
+
+        losesComposingText = false
+        setText("") // another field
+        chainInput("hello")
+        assertEquals("hello", composingText)
+    }
+
+    @Test fun aLateFieldKeepsItsSuggestions() {
+        setInputType(noSuggestionsField)
+        for (word in listOf("hello", "you", "there")) {
+            lateTextReads = 1 // the check right after the first letter still gets the old text
+            chainInput(word)
+            assertTrue(settingsValues.needsToLookupSuggestions())
+            input(' ')
+        }
+        assertEquals("hello you there ", text)
+        chainInput("again")
+        assertEquals("again", composingText)
+    }
+
     @Test fun noCapitalLetterInsideAnAddress() {
         setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES)
         chainInput("max.muster@example.")
@@ -1216,6 +1255,8 @@ class InputLogicTest {
         lastAddedWord = ""
         unlearnedWords.clear()
         failingTextReads = 0
+        losesComposingText = false
+        lateTextReads = 0
 
         // reset settings
         latinIME.prefs().edit { clear() }
@@ -1460,6 +1501,10 @@ private val delayedMessages = mutableListOf<Message>() // for latinIME / ShadowI
 // inputconnection stuff
 // How many upcoming text reads should fail, i.e. how long the connection stays inert (see ic below)
 private var failingTextReads = 0
+// a field that takes only committed text
+private var losesComposingText = false
+// so many reads get the text without its last character
+private var lateTextReads = 0
 private var batchEdit = 0
 private var text = ""
 private var selectionStart = 0
@@ -1487,6 +1532,10 @@ private val ic = object : InputConnection {
             failingTextReads--
             return null
         }
+        if (lateTextReads > 0 && p0 == 1) {
+            lateTextReads--
+            return textBeforeCursor.dropLast(1).takeLast(p0)
+        }
         return textBeforeCursor.takeLast(p0)
     }
     // pretty clear (though this may be slow depending on the editor)
@@ -1498,6 +1547,10 @@ private val ic = object : InputConnection {
     // this REPLACES currently composing text (even if at a different position)
     // moves the cursor: positive means relative to composing text start, negative means relative to start
     override fun setComposingText(newText: CharSequence, cursor: Int): Boolean {
+        if (losesComposingText) return true
+        return replaceComposingText(newText, cursor)
+    }
+    private fun replaceComposingText(newText: CharSequence, cursor: Int): Boolean {
         // first remove the composing text if any
         if (composingStart != -1 && composingEnd != -1)
             text = text.substring(0, composingStart) + text.substring(composingEnd)
@@ -1538,7 +1591,7 @@ private val ic = object : InputConnection {
     }
     // as per documentation: "This behaves like calling setComposingText(text, newCursorPosition) then finishComposingText()"
     override fun commitText(p0: CharSequence, p1: Int): Boolean {
-        setComposingText(p0, p1)
+        replaceComposingText(p0, p1)
         finishComposingText()
         return true // whether we added the text
     }

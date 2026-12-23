@@ -165,8 +165,9 @@ public class SettingsValues {
     public final boolean mBackspaceRevertsAutocorrect;
     public final int mScoreLimitForAutocorrect;
     public final boolean mAutoCorrectShortcuts;
-    private final boolean mSuggestionsEnabledPerUserSettings;
-    private final boolean mOverrideShowingSuggestions;
+    // these two can only change to false, see stopOverridingNoSuggestions
+    private boolean mSuggestionsEnabledPerUserSettings;
+    private boolean mOverrideShowingSuggestions;
     public final boolean mSuggestClipboardContent;
     public final SettingsValuesForSuggestion mSettingsValuesForSuggestion;
     public final boolean mIncognitoModeEnabled;
@@ -359,6 +360,16 @@ public class SettingsValues {
     public boolean needsToLookupSuggestions() {
         return (mInputAttributes.mShouldShowSuggestions || mOverrideShowingSuggestions)
                 && (mAutoCorrectEnabled || mSuggestionsEnabledPerUserSettings);
+    }
+
+    /**
+     * Treats a field that asks for no suggestions as it wants. These values are used until another field
+     * gets the focus or a setting changes.
+     */
+    public void stopOverridingNoSuggestions() {
+        if (mInputAttributes.mShouldShowSuggestions) return;
+        mOverrideShowingSuggestions = false;
+        mSuggestionsEnabledPerUserSettings = false;
     }
 
     public boolean isSuggestionsEnabledPerUserSettings() {
