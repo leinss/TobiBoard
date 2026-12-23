@@ -129,6 +129,8 @@ public final class InputLogic {
     private int mTypedLengthInDomain = 0;
     // the composing address before a separator like "@" was added, see restoreWordIfFieldRefusesSeparator
     @Nullable private String mWordBeforeSeparator = null;
+    private String mTextBeforeSeparator = "";
+    private boolean mMayHaveLostSeparator = false;
     // This has package visibility so it can be accessed from InputLogicHandler.
     /* package */ final WordComposer mWordComposer;
     public final RichInputConnection mConnection;
@@ -1101,7 +1103,7 @@ public final class InputLogic {
      * @return whether the composing word is the start of an address that {@code continuation} goes on with
      */
     private boolean composeAddressBeforeCursor(final String continuation, final int spaceState, final SettingsValues sv) {
-        if (SpaceState.PHANTOM == spaceState || !sv.needsToLookupSuggestions()
+        if (continuation.isEmpty() || SpaceState.PHANTOM == spaceState || !sv.needsToLookupSuggestions()
                 || !sv.mSpacingAndPunctuations.mCurrentLanguageHasSpaces
                 || mWordComposer.isCursorFrontOrMiddleOfComposingWord())
             return false;
@@ -1110,7 +1112,7 @@ public final class InputLogic {
         final int composingLength = mWordComposer.getTypedWord().length();
         final boolean addsSeparator = continuation.length() > 1 || !Character.isLetterOrDigit(continuation.charAt(0));
         if (length <= composingLength) {
-            if (addsSeparator && mConnection.isLastCharacterInEditor()) mWordBeforeSeparator = mWordComposer.getTypedWord();
+            if (addsSeparator) rememberWordBeforeSeparator(mWordComposer.getTypedWord());
             return true;
         }
 
@@ -1118,11 +1120,12 @@ public final class InputLogic {
         if (cursor < length || mConnection.hasSelection() || mConnection.hasSlowInputConnection()
                 || mConnection.isCursorFollowedByWordCharacter(sv.mSpacingAndPunctuations))
             return false;
-        if (!mConnection.isCacheUpToDate()) { // the app has changed the text
+        final RichInputConnection.EditorText editorText = mConnection.compareCacheWithEditor();
+        if (editorText == RichInputConnection.EditorText.CHANGED) {
             resetEntireInputState(cursor, cursor, false);
             mConnection.tryFixIncorrectCursorPosition();
-            return false;
         }
+        if (editorText != RichInputConnection.EditorText.SAME) return false;
         final CharSequence addressInEditor = mConnection.getTextBeforeCursor(length, 0);
         if (addressInEditor == null || addressInEditor.length() != length) return false;
         final String typed = takeBackCommittedWords(addressInEditor.toString(), composingLength, sv);
@@ -1133,8 +1136,15 @@ public final class InputLogic {
         mCommittedTextInDomain = addressInEditor.toString().substring(0, length - composingLength);
         mTypedLengthInDomain = address.length() - composingLength;
         mWordsSinceSpace.clear(); // they are a part of the composing word now
-        if (addsSeparator) mWordBeforeSeparator = addressInEditor.toString();
+        if (addsSeparator) rememberWordBeforeSeparator(addressInEditor.toString());
         return true;
+    }
+
+    private void rememberWordBeforeSeparator(final String word) {
+        final CharSequence text = mConnection.readEndOfText();
+        if (text == null || !text.toString().endsWith(word)) return; // the field is late or gives no answers
+        mWordBeforeSeparator = word;
+        mTextBeforeSeparator = text.toString();
     }
 
     /**
@@ -1144,7 +1154,9 @@ public final class InputLogic {
     private void restoreWordIfFieldRefusesSeparator() {
         final String word = mWordBeforeSeparator;
         mWordBeforeSeparator = null;
-        if (word == null || mConnection.hasSlowInputConnection() || !mConnection.hasRemovedComposingText()) return;
+        if (word == null || mConnection.hasSlowInputConnection()) return;
+        mMayHaveLostSeparator = TextUtils.equals(mTextBeforeSeparator, mConnection.readEndOfText());
+        if (!mConnection.hasRemovedWord(mTextBeforeSeparator, word)) return;
         mConnection.beginBatchEdit();
         mConnection.commitText(word, 1);
         mConnection.endBatchEdit();
@@ -2927,6 +2939,9 @@ public final class InputLogic {
      * arrive, commits it, then each character from now on, and shows no suggestions, as the app asked.
      */
     private void stopComposingIfFieldLosesText(final SettingsValues settingsValues) {
+        // a filter that removes only the "@" of "max@" leaves "max" as normal text, and composing on would double it
+        if (mMayHaveLostSeparator && TextUtils.equals(mTextBeforeSeparator, mConnection.readEndOfText())) cancelComposing();
+        mMayHaveLostSeparator = false;
         if (!mConnection.mayHaveLostComposingText()) return;
         if (!mConnection.hasLostComposingText()) {
             // the field was only late, better cancel composing (should be restarted automatically)

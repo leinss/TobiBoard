@@ -1130,6 +1130,35 @@ class InputLogicTest {
         shorter.close()
     }
 
+    @Test fun anEmptyTextAfterAnAddressChangesNothing() {
+        val field = RealField()
+        field.type("max@example.com")
+        field.act { latinIME.onTextInput("") } // a key without a text, or an empty format for the time
+        assertEquals("max@example.com", field.text)
+        field.type(" so")
+        assertEquals("max@example.com so", field.text)
+        field.close()
+    }
+
+    @Test fun aLateFieldKeepsTheOrderOfTheLetters() {
+        for (typed in listOf("l.e@ax", "an max.muster@so.de ", "www.example.com/a so", "gut.denn ", "http://a.de ")) {
+            val slow = RealField(wrap = ::oneCallBehind)
+            slow.type(typed)
+            assertEquals(typed, slow.text)
+            slow.close()
+            val fast = RealField(wrap = ::oneCallBehind) // before the field reports a new cursor position
+            for (char in typed) latinIME.onEvent(Event.createEventForCodePointFromUnknownSource(char.code))
+            assertEquals(typed, fast.text)
+            fast.close()
+        }
+        val field = RealField(wrap = ::oneCallBehind)
+        field.type("l.ex")
+        field.act { pressDelete() }
+        field.type("@ax")
+        assertEquals("l.e@ax", field.text)
+        field.close()
+    }
+
     @Test fun aBackspaceIntoATakenBackWordForgetsItsOldText() {
         fun typeAfterPick(typed: String, steps: List<String>): String {
             val field = RealField()
@@ -1236,6 +1265,20 @@ class InputLogicTest {
         assertEquals("an max.musterso", noAtSign.text) // also what was committed before
         noAtSign.close()
 
+        for ((typed, kept) in listOf("@n@" to "n", "an @n@ so" to "an n so", "@max.muster@so" to "max.musterso")) {
+            val again = RealField(InputFilter { source, start, end, _, _, _ -> if ('@' in source.substring(start, end)) "" else null })
+            again.type(typed)
+            assertEquals(kept, again.text, typed)
+            again.close()
+        }
+
+        val removesAtSign = RealField(InputFilter { source, start, end, _, _, _ ->
+            source.substring(start, end).let { if ('@' in it) it.replace("@", "") else null }
+        })
+        removesAtSign.type("an max@so ")
+        assertEquals("an maxso ", removesAtSign.text)
+        removesAtSign.close()
+
         val upperCase = RealField(InputFilter.AllCaps())
         upperCase.type("max@so.de max.muster@so ")
         assertEquals("MAX@SO.DE MAX.MUSTER@SO ", upperCase.text)
@@ -1323,6 +1366,8 @@ class InputLogicTest {
             val random = Random(seed++)
             val setup = RandomSetup(random)
             var steps = randomSteps(random)
+            // in a late field a word that is taken up again is read from the older text, so only type there
+            if (setup.isLate) steps = steps.filter { it.length == 1 }
             var fault = typeRandomSteps(setup, steps) ?: continue
             // drop all steps that the fault does not need
             var i = 0
@@ -1352,7 +1397,8 @@ class InputLogicTest {
         val autospaceAfterSuggestion = random.nextBoolean()
         val urlDetection = random.nextInt(6) == 0
         val typesFast = random.nextBoolean() // delayed messages of the keyboard come after some more keys
-        override fun toString() = "[type ${inputType.toString(16)}, autospace $autospaceAfterSuggestion, url $urlDetection, fast $typesFast]"
+        val isLate = random.nextInt(6) == 0
+        override fun toString() = "[type ${inputType.toString(16)}, autospace $autospaceAfterSuggestion, url $urlDetection, fast $typesFast, late $isLate]"
     }
 
     private fun randomSteps(random: Random): List<String> {
@@ -1387,7 +1433,7 @@ class InputLogicTest {
         }
         dictionaryWords = setOf("so")
         currentInputType = setup.inputType
-        val field = RealField()
+        val field = if (setup.isLate) RealField(wrap = ::oneCallBehind) else RealField()
         try {
             var before = ""
             var after = ""
@@ -1459,6 +1505,22 @@ class InputLogicTest {
 
     private fun pressDelete() =
         latinIME.onEvent(Event.createSoftwareKeypressEvent(Event.NOT_A_CODE_POINT, KeyCode.DELETE, 0, Constants.NOT_A_COORDINATE, Constants.NOT_A_COORDINATE, false))
+
+    /** a field that answers with the text and the cursor from before the last change */
+    private fun oneCallBehind(connection: InputConnection) = object : InputConnectionWrapper(connection, false) {
+        private var text: CharSequence = ""
+        private var extracted: ExtractedText? = null
+        private fun <T> change(action: () -> T): T {
+            text = super.getTextBeforeCursor(5000, 0) ?: ""
+            extracted = super.getExtractedText(ExtractedTextRequest(), 0)
+            return action()
+        }
+        override fun commitText(text: CharSequence?, newCursorPosition: Int) = change { super.commitText(text, newCursorPosition) }
+        override fun setComposingText(text: CharSequence?, newCursorPosition: Int) = change { super.setComposingText(text, newCursorPosition) }
+        override fun deleteSurroundingText(before: Int, after: Int) = change { super.deleteSurroundingText(before, after) }
+        override fun getTextBeforeCursor(n: Int, flags: Int) = text.takeLast(n)
+        override fun getExtractedText(request: ExtractedTextRequest?, flags: Int) = extracted
+    }
 
     /** An EditText with the connection that Android makes for it. Replaces the simulated field until [close]. */
     private inner class RealField(vararg filters: InputFilter, wrap: (InputConnection) -> InputConnection = { it }) {

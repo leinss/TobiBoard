@@ -17,6 +17,7 @@ import android.os.SystemClock;
 import android.text.SpannableStringBuilder;
 import android.text.TextUtils;
 import android.text.style.CharacterStyle;
+import android.util.Pair;
 
 import helium314.keyboard.keyboard.KeyboardSwitcher;
 import helium314.keyboard.latin.common.ConstantsKt;
@@ -49,6 +50,7 @@ import helium314.keyboard.latin.utils.TextRange;
 
 import kotlin.jvm.functions.Function1;
 
+import java.util.ArrayDeque;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -70,6 +72,10 @@ public final class RichInputConnection implements PrivateCommandPerformer {
     // The start of a longer link is not found, so its parts stay single words.
     private static final int MAX_ADDRESS_LENGTH = 254;
     private static final int INVALID_CURSOR_POSITION = -1;
+
+    // The end of the text and the cursor position before each of the last changes, for fields that answer late.
+    private static final int MAX_OLDER_TEXTS = 4;
+    private final ArrayDeque<Pair<CharSequence, Integer>> mOlderTexts = new ArrayDeque<>(MAX_OLDER_TEXTS);
 
     /** The last character of a composing text that the field did not have when it was checked, or null. */
     @Nullable private Character mMissingCharacter;
@@ -334,6 +340,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
         // be necessary when reloading text. Only when called by setSelection, mComposingText isn't
         // always empty, but looks like things still work normally
         mComposingText.setLength(0);
+        mOlderTexts.clear();
     }
 
     private void checkBatchEdit() {
@@ -375,6 +382,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
         if (DebugFlags.DEBUG_ENABLED)
             Log.d(TAG, "committing "+text.length()+" characters");
         synchronized (mCacheLock) {
+            rememberTextLocked();
             mCommittedTextBeforeComposingText.append(text);
             // TODO: the following is exceedingly error-prone. Right now when the cursor is in the
             //  middle of the composing word mComposingText only holds the part of the composing text
@@ -824,6 +832,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
         if (DEBUG_BATCH_NESTING) checkBatchEdit();
         if (DEBUG_PREVIOUS_TEXT) checkConsistencyForDebug();
         synchronized (mCacheLock) {
+            rememberTextLocked();
             mExpectedSelStart += text.length() - mComposingText.length();
             mExpectedSelEnd = mExpectedSelStart;
             mComposingText.setLength(0);
@@ -922,33 +931,58 @@ public final class RichInputConnection implements PrivateCommandPerformer {
         }
     }
 
-    /** Reads the text and the cursor position from the editor and tells whether the cached ones are the same. */
-    public boolean isCacheUpToDate() {
+    /** What the editor returns, compared with the cache. OLDER is our own text before one of the last changes. */
+    public enum EditorText { SAME, OLDER, CHANGED }
+
+    /** Reads the text and the cursor position from the editor and compares them with the cached ones. */
+    public EditorText compareCacheWithEditor() {
         final CharSequence text = readTextBeforeCursor(OPERATION_GET_TEXT_BEFORE_CURSOR,
                 SLOW_INPUT_CONNECTION_ON_FULL_RELOAD_MS, Constants.EDITOR_CONTENTS_CACHE_SIZE, 0);
-        if (text == null) return false;
-        final int cachedLength;
-        final int cursor;
-        synchronized (mCacheLock) {
-            cachedLength = Math.min(text.length(), mCommittedTextBeforeComposingText.length() + mComposingText.length());
-            cursor = mExpectedSelStart;
-            if (!TextUtils.equals(text.subSequence(text.length() - cachedLength, text.length()),
-                    buildTailFromCache(mCommittedTextBeforeComposingText, mComposingText, cachedLength)))
-                return false;
+        if (text == null) return EditorText.CHANGED;
+        int cursor = text.length();
+        if (cursor >= Constants.EDITOR_CONTENTS_CACHE_SIZE) {
+            final ExtractedText et = mIC.getExtractedText(new ExtractedTextRequest(), 0);
+            cursor = et == null ? INVALID_CURSOR_POSITION : et.startOffset + et.selectionStart;
         }
-        if (text.length() < Constants.EDITOR_CONTENTS_CACHE_SIZE) return cursor == text.length();
-        final ExtractedText et = mIC.getExtractedText(new ExtractedTextRequest(), 0);
-        return et == null || cursor == et.startOffset + et.selectionStart;
+        synchronized (mCacheLock) {
+            if (isSameText(getCachedTextLocked(Constants.EDITOR_CONTENTS_CACHE_SIZE), text, cursor)) return EditorText.SAME;
+            for (final Pair<CharSequence, Integer> olderText : mOlderTexts) {
+                if (isSameText(olderText, text, cursor)) return EditorText.OLDER;
+            }
+        }
+        return EditorText.CHANGED;
     }
 
-    /** Whether the editor returns the last character that we expect before the cursor. Some always return an empty text. */
-    public boolean isLastCharacterInEditor() {
-        final CharSequence expected;
-        synchronized (mCacheLock) {
-            expected = buildTailFromCache(mCommittedTextBeforeComposingText, mComposingText, 1);
-        }
-        return expected.length() == 1 && TextUtils.equals(expected, readTextBeforeCursor(
-                OPERATION_GET_TEXT_BEFORE_CURSOR, SLOW_INPUT_CONNECTION_ON_PARTIAL_RELOAD_MS, 1, 0));
+    private static boolean isSameText(final Pair<CharSequence, Integer> cached, final CharSequence text, final int cursor) {
+        final int length = Math.min(cached.first.length(), text.length());
+        return (cursor == INVALID_CURSOR_POSITION || cursor == cached.second)
+                && TextUtils.regionMatches(cached.first, cached.first.length() - length, text, text.length() - length, length);
+    }
+
+    /** the last {@code n} characters of the cached text before the cursor, and the cursor position */
+    private Pair<CharSequence, Integer> getCachedTextLocked(final int n) {
+        return new Pair<>(buildTailFromCache(mCommittedTextBeforeComposingText, mComposingText, n), mExpectedSelStart);
+    }
+
+    /** Call it before each new text, see {@link EditorText#OLDER}. */
+    private void rememberTextLocked() {
+        if (mOlderTexts.size() == MAX_OLDER_TEXTS) mOlderTexts.removeFirst();
+        mOlderTexts.addLast(getCachedTextLocked(MAX_ADDRESS_LENGTH));
+    }
+
+    /** the end of the text before the cursor as the editor returns it now, not from the cache */
+    @Nullable public CharSequence readEndOfText() {
+        return readTextBeforeCursor(OPERATION_GET_TEXT_BEFORE_CURSOR,
+                SLOW_INPUT_CONNECTION_ON_PARTIAL_RELOAD_MS, MAX_ADDRESS_LENGTH, 0);
+    }
+
+    /** Whether the editor has removed the {@code word} at the end of {@code oldText}, which is from {@link #readEndOfText}. */
+    public boolean hasRemovedWord(final String oldText, final String word) {
+        final CharSequence text = readEndOfText();
+        if (text == null) return false;
+        final String rest = oldText.substring(0, oldText.length() - word.length());
+        if (oldText.length() < MAX_ADDRESS_LENGTH) return rest.contentEquals(text);
+        return !rest.isEmpty() && text.toString().endsWith(rest);
     }
 
     /** Whether the editor has removed the composing text, like a field with a filter that refuses the last character. */
@@ -958,9 +992,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
             if (mComposingText.length() == 0) return false;
             committed = buildTailFromCache(mCommittedTextBeforeComposingText, "", MAX_ADDRESS_LENGTH);
         }
-        final CharSequence text = readTextBeforeCursor(OPERATION_GET_TEXT_BEFORE_CURSOR,
-                SLOW_INPUT_CONNECTION_ON_PARTIAL_RELOAD_MS, MAX_ADDRESS_LENGTH, 0);
-        return TextUtils.equals(text, committed);
+        return TextUtils.equals(readEndOfText(), committed);
     }
 
     public void selectAll() {
