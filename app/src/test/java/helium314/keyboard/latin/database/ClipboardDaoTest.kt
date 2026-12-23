@@ -128,15 +128,81 @@ class ClipboardDaoTest {
         assertEquals("hello clipboard", rawTextColumn())
     }
 
-    @Test
-    fun aBrokenKeystoreDropsTheClipInsteadOfStoringItReadable() {
-        // Same outward symptom as the case above, opposite cause: the platform can hold a key and
-        // failed to produce one. Storing readable text here would contradict what the app claims.
-        val dao = daoWith(BrokenKeystoreCipher)
-        dao.addClip(1_000L, false, "hello clipboard")
+    /** A key exists, but encrypting fails: what each clip did on a device until the IV fix. */
+    private object FailingCipher : ClipboardEncryption {
+        override val keystoreSupported = true
+        override fun isAvailable() = true
+        override fun encrypt(plaintext: String): String? = null
+        override fun decrypt(encoded: String): String? = null
+    }
 
-        assertEquals(0, dao.count())
-        assertEquals(null, rawTextColumn(), "nothing should have reached the database")
+    @Test
+    fun aClipThatCannotBeEncryptedStaysInMemoryAndIsNotStoredReadable() {
+        // The platform can hold a key, and it produced none or it does not work. Storing readable
+        // text here would contradict what the app claims.
+        for (cipher in listOf(BrokenKeystoreCipher, FailingCipher)) {
+            val dao = daoWith(cipher)
+            dao.addClip(1_000L, false, "first")
+            dao.addClip(2_000L, false, "second")
+
+            assertEquals(listOf("second", "first"), (0..<dao.count()).map { dao.getAt(it).text })
+            assertNotEquals(dao.getAt(0).id, dao.getAt(1).id)
+            dao.togglePinned(dao.getAt(1).id)
+            dao.setAnnotation(dao.getAt(0).id, "note")
+            dao.deleteById(dao.getAt(0).id)
+            assertEquals(1, dao.count())
+            assertEquals(null, rawTextColumn(), "nothing should have reached the database")
+
+            dao.invalidateCache()
+            assertEquals(0, dao.count(), "gone after a restart, as the message says")
+        }
+    }
+
+    /** A clip as releases up to 6.8.16 stored it, where encrypting always failed on a device. */
+    private fun insertReadableRow(timestamp: Long, pinned: Boolean, text: String, annotation: String?) {
+        val cv = ContentValues().apply {
+            put("TIMESTAMP", timestamp)
+            put("PINNED", pinned)
+            put("TEXT", text)
+            put("USE_COUNT", 3)
+            put("ANNOTATION", annotation)
+            put("ENCRYPTED", 0)
+        }
+        assertTrue(Database.getInstance(context).writableDatabase.insert("CLIPBOARD", null, cv) > 0)
+    }
+
+    private fun readableRows() = Database.getInstance(context).readableDatabase
+        .rawQuery("SELECT COUNT(*) FROM CLIPBOARD WHERE ENCRYPTED = 0", null).use { it.moveToFirst(); it.getInt(0) }
+
+    @Test
+    fun readableRowsOfAnOlderReleaseAreEncryptedAndStayReadableInTheApp() {
+        val dao = daoWith(WorkingCipher)
+        insertReadableRow(1_000L, true, "old pinned", "note")
+        insertReadableRow(2_000L, false, "old clip", null)
+        dao.ensureCacheLoaded()
+
+        assertEquals(0, readableRows())
+        assertFalse("old" in rawTextColumn()!!)
+        repeat(2) { // the first time from the loaded list, then as after a restart
+            assertEquals(setOf("old pinned", "old clip"), (0..<dao.count()).map { dao.getAt(it).text }.toSet())
+            val pinned = (0..<dao.count()).map { dao.getAt(it) }.single { it.isPinned }
+            assertEquals("old pinned", pinned.text)
+            assertEquals("note", pinned.annotation)
+            assertEquals(3, pinned.useCount)
+            dao.invalidateCache()
+        }
+    }
+
+    @Test
+    fun readableRowsStayWhenTheyCannotBeEncrypted() {
+        for (cipher in listOf(FailingCipher, BrokenKeystoreCipher, NoKeystoreCipher)) {
+            val dao = daoWith(cipher)
+            insertReadableRow(1_000L, true, "old pinned", "note")
+            dao.ensureCacheLoaded()
+            assertEquals("old pinned", dao.getAt(0).text)
+            assertEquals("note", dao.getAt(0).annotation)
+            assertEquals(1, readableRows())
+        }
     }
 
     @Test

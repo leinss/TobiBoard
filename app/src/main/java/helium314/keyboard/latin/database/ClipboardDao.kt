@@ -46,6 +46,9 @@ class ClipboardDao private constructor(
 
     var listener: Listener? = null
 
+    // Ids of clips that are in no table row. Row ids are positive, and -1 is "no id" in a RecyclerView.
+    private var nextMemoryOnlyId = -2L
+
     // we clean up old clips when a new clip is added, but not too frequently
     private var lastClearOldClips = 0L
 
@@ -72,7 +75,7 @@ class ClipboardDao private constructor(
             ClipboardWriteMode.REFUSE -> {
                 // A keystore that exists but cannot produce a key is a broken device, not a
                 // platform limit. Storing the clip readable there would contradict the claim.
-                Log.e(TAG, "keystore present but no key available; clipboard history is disabled")
+                Log.e(TAG, "keystore present but no key available; clips are kept in memory only")
                 warnOnce(R.string.clipboard_encryption_broken)
             }
         }
@@ -112,8 +115,23 @@ class ClipboardDao private constructor(
      * later find it already populated instead of paying the load synchronously.
      */
     fun ensureCacheLoaded() {
+        if (loadedCache == null) encryptReadableRows()
         cache // touching the accessor triggers the load if it hasn't happened yet
         vacuumIfRequested(appContext, db)
+    }
+
+    /**
+     * Encrypts the rows that are readable on disk. Up to 6.8.16 a clip was stored as plain text
+     * when encrypting failed, and it failed for each clip. A row that still fails stays as it is.
+     */
+    private fun encryptReadableRows() {
+        if (!encrypting) return
+        try {
+            // The old text stays in free pages of the file until the VACUUM.
+            if (encryptExistingRows(db.writableDatabase, cipher) > 0) requestVacuum(appContext)
+        } catch (e: SQLException) {
+            Log.e(TAG, "encrypting the readable clips failed: ${e.javaClass.simpleName}")
+        }
     }
 
     private fun readAllFromDb(): MutableList<ClipboardHistoryEntry> {
@@ -211,8 +229,11 @@ class ClipboardDao private constructor(
             ciphertext = if (encrypting) cipher.encrypt(text) else null,
         )
         if (stored == null) {
+            // Not written, but not lost at once either: the clip stays in memory until the keyboard
+            // restarts, and the message says so.
             Log.e(TAG, "clip not stored: encryption failed")
             warnOnce(R.string.clipboard_encryption_failed)
+            addToCache(ClipboardHistoryEntry(nextMemoryOnlyId--, timestamp, pinned, text))
             return
         }
         val cv = ContentValues(6)
@@ -225,7 +246,10 @@ class ClipboardDao private constructor(
         // insert() logs the values, which hold the clip text, when it fails. insertOrThrow() does not.
         val rowId = write { insertOrThrow(TABLE, null, cv) } ?: return
 
-        val entry = ClipboardHistoryEntry(rowId, timestamp, pinned, text)
+        addToCache(ClipboardHistoryEntry(rowId, timestamp, pinned, text))
+    }
+
+    private fun addToCache(entry: ClipboardHistoryEntry) {
         cache.add(entry)
         cache.sort()
         listener?.onClipInserted(cache.indexOf(entry))
@@ -281,7 +305,6 @@ class ClipboardDao private constructor(
 
     fun setAnnotation(id: Long, annotation: String?) {
         val entry = cache.firstOrNull { it.id == id } ?: return
-        val previousAnnotation = entry.annotation
         entry.annotation = annotation
         val cv = ContentValues(1)
         if (annotation == null) {
@@ -297,8 +320,7 @@ class ClipboardDao private constructor(
                 ciphertext = if (rowEncrypted) cipher.encrypt(annotation) else null,
             )
             if (stored == null) {
-                Log.e(TAG, "annotation not stored: encryption failed")
-                entry.annotation = previousAnnotation
+                Log.e(TAG, "annotation not stored: encryption failed") // stays in memory, like a clip
                 warnOnce(R.string.clipboard_encryption_failed)
                 return
             }
@@ -483,29 +505,31 @@ class ClipboardDao private constructor(
         """
 
         /**
-         * v3 → v4 migration: encrypt existing plaintext clip rows in place. No-op when the keystore
-         * is unavailable (rows stay plaintext, flag 0). Runs once from [Database.onUpgrade], which
-         * already wraps it in a transaction.
+         * Encrypts the rows that hold readable text, in place, and returns how many it changed.
+         * Does nothing without a key (rows stay plaintext, flag 0). Runs in the v3 → v4 migration
+         * of [Database.onUpgrade], and at the first load for what older releases stored readable.
          */
-        fun encryptExistingRows(db: SQLiteDatabase) {
-            if (!ClipboardCipher.isAvailable()) return
-            db.query(TABLE, arrayOf(COLUMN_ID, COLUMN_TEXT, COLUMN_ANNOTATION), "$COLUMN_ENCRYPTED = 0", null, null, null, null).use { c ->
-                while (c.moveToNext()) {
-                    val id = c.getLong(0)
-                    val plainText = c.getString(1)
-                    val plainAnnotation = c.getString(2)
-                    val encText = plainText?.let { ClipboardCipher.encrypt(it) }
-                    val encAnnotation = plainAnnotation?.let { ClipboardCipher.encrypt(it) }
-                    // Skip a row if a present field failed to encrypt — never flag a row encrypted
-                    // while leaving plaintext in it.
-                    if ((plainText != null && encText == null) || (plainAnnotation != null && encAnnotation == null)) continue
-                    val cv = ContentValues()
-                    if (encText != null) cv.put(COLUMN_TEXT, encText)
-                    if (encAnnotation != null) cv.put(COLUMN_ANNOTATION, encAnnotation)
-                    cv.put(COLUMN_ENCRYPTED, 1)
-                    db.update(TABLE, cv, "$COLUMN_ID = ?", arrayOf(id.toString()))
-                }
+        internal fun encryptExistingRows(db: SQLiteDatabase, cipher: ClipboardEncryption = ClipboardCipher): Int {
+            if (!cipher.isAvailable()) return 0
+            // All ids first: a changed row no longer matches, and a large result is read in parts,
+            // so reading on after an update would skip rows.
+            val ids = db.query(TABLE, arrayOf(COLUMN_ID), "$COLUMN_ENCRYPTED = 0", null, null, null, null)
+                .use { c -> List(c.count) { c.moveToNext(); c.getLong(0) } }
+            return ids.count { encryptRow(db, cipher, it) }
+        }
+
+        private fun encryptRow(db: SQLiteDatabase, cipher: ClipboardEncryption, id: Long): Boolean {
+            val row = arrayOf(id.toString())
+            val cv = ContentValues()
+            db.query(TABLE, arrayOf(COLUMN_TEXT, COLUMN_ANNOTATION), "$COLUMN_ID = ?", row, null, null, null).use { c ->
+                if (!c.moveToFirst()) return false
+                // Skip a row if a present field failed to encrypt: never flag a row encrypted
+                // while leaving plaintext in it.
+                c.getString(0)?.let { cv.put(COLUMN_TEXT, cipher.encrypt(it) ?: return false) }
+                c.getString(1)?.let { cv.put(COLUMN_ANNOTATION, cipher.encrypt(it) ?: return false) }
             }
+            cv.put(COLUMN_ENCRYPTED, 1)
+            return db.update(TABLE, cv, "$COLUMN_ID = ?", row) > 0
         }
 
         // Own preferences file, so the one-time flag needs no key in the shared settings surface.

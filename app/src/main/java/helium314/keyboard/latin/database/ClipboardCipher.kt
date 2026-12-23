@@ -11,13 +11,13 @@ import javax.crypto.SecretKey
 
 /** What [ClipboardCipher.writeMode] decided this device does with new clips. */
 internal enum class ClipboardWriteMode {
-    /** A key exists: clips are stored as ciphertext, and a failure to encrypt drops the clip. */
+    /** A key exists: clips are stored as ciphertext, and a clip that fails to encrypt is not stored. */
     ENCRYPT,
 
     /** No keystore at all (below API 23): plaintext is the documented degradation. */
     PLAINTEXT,
 
-    /** A keystore that cannot produce a key: the clip is dropped rather than stored readable. */
+    /** A keystore that cannot produce a key: the clip is not stored rather than stored readable. */
     REFUSE,
 }
 
@@ -52,8 +52,8 @@ internal interface ClipboardEncryption {
  * keystore that cannot produce a key is broken, and storing the clip in the clear there would
  * quietly contradict what the app tells users. [writeMode] splits them: only the first stores
  * plaintext, the second refuses the clip. Either way [ClipboardDao] tells the user once rather than
- * degrading in silence, and once a key exists an encryption *failure* drops the clip rather than
- * writing it in the clear — see [storedValue].
+ * degrading in silence, and once a key exists an encryption *failure* keeps the clip in memory only
+ * rather than writing it in the clear — see [storedValue].
  */
 internal object ClipboardCipher : ClipboardEncryption {
     private const val TAG = "ClipboardCipher"
@@ -81,11 +81,11 @@ internal object ClipboardCipher : ClipboardEncryption {
     }
 
     /**
-     * Decides what to write for one clipboard field, or null for "write nothing, drop the clip".
+     * Decides what to write for one clipboard field, or null for "write nothing, keep it in memory only".
      *
      * The app tells users the clipboard history is encrypted, so a keystore that is present but
      * fails must not quietly downgrade to plaintext: that produced a row flagged `ENCRYPTED = 0`
-     * holding readable text, with nothing shown to the user. Losing a clip is the intended trade.
+     * holding readable text, with nothing shown to the user. Losing it at the next restart is the intended trade.
      *
      * @param encryptionExpected whether this device produced a key at all ([isAvailable]). When it
      *                           is false there is no key to fail with, so plaintext is the
