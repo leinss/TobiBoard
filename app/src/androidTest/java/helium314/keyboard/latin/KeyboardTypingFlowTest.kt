@@ -2,15 +2,20 @@
 package helium314.keyboard.latin
 
 import android.graphics.Point
+import android.graphics.Rect
 import android.os.SystemClock
+import android.provider.UserDictionary
 import android.text.InputType
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
+import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.core.view.children
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -19,6 +24,7 @@ import helium314.keyboard.ImeShell
 import helium314.keyboard.UiFlowTest
 import helium314.keyboard.keyboard.KeyboardSwitcher
 import helium314.keyboard.keyboard.MainKeyboardView
+import helium314.keyboard.keyboard.internal.keyboard_parser.floris.KeyCode
 import helium314.keyboard.latin.common.Constants
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -31,7 +37,7 @@ import org.junit.runner.RunWith
 
 /**
  * Drives the keyboard itself: select the IME, focus a text field, type through the keys, long-press
- * the Return key for its action popup.
+ * the Return key for its action popup, save an e-mail address from the suggestion strip.
  *
  * Keys are drawn by a custom view rather than laid out as child views, so nothing here can be
  * addressed by a matcher. The test reads the live keyboard's geometry and injects touch events at
@@ -137,7 +143,98 @@ class KeyboardTypingFlowTest {
         assertEquals("backing out of the popup changed the text ($diagnostics)", before, readFieldText())
     }
 
+    @Test
+    fun anAddressInATextFieldIsSavedFromTheStripAndSuggestedAgain() =
+        saveAnAddressFromTheStrip(InputType.TYPE_CLASS_TEXT)
+
+    @Test
+    fun anAddressInAnEmailFieldIsSavedFromTheStripAndSuggestedAgain() =
+        saveAnAddressFromTheStrip(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS)
+
+    private fun saveAnAddressFromTheStrip(fieldType: Int) {
+        val address = "max.muster@example.com"
+        scenario.onActivity { editText.inputType = fieldType } // restarts the input
+        awaitKeyboardSettled()
+        removeFromPersonalDictionary(address)
+        try {
+            address.forEach { if (keyCenter(it.code) == null) tapSymbolKey(it) else tapKey(it) }
+            assertEquals(address, readFieldText())
+            val typedWord = awaitWordInStrip(address)
+            assertNotNull("the strip does not show the whole address but ${wordsInStrip().keys}", typedWord)
+
+            // the long press puts the "+" at the start of the word
+            longPress(Point(typedWord!!.centerX(), typedWord.centerY()))
+            tap(Point(typedWord.left + 10, typedWord.top + 10))
+            assertTrue("the address is not in the personal dictionary",
+                waitFor(TIMEOUT_MS) { isInPersonalDictionary(address) })
+            assertEquals("saving the address changed the text", address, readFieldText())
+
+            scenario.onActivity { editText.text.clear() }
+            device.waitForIdle()
+            "max".forEach { tapKey(it) }
+            val suggestion = awaitWordInStrip(address)
+            assertNotNull("the saved address is not suggested, the strip shows ${wordsInStrip().keys}", suggestion)
+            tap(Point(suggestion!!.centerX(), suggestion.centerY()))
+            assertTrue("the suggestion was not inserted but \"${readFieldText()}\"",
+                waitFor(TIMEOUT_MS) { readFieldText().trimEnd() == address })
+        } finally {
+            removeFromPersonalDictionary(address)
+        }
+    }
+
     // --- helpers ---------------------------------------------------------
+
+    private val contentResolver get() = instrumentation.targetContext.contentResolver
+
+    // the keyboard may access the personal dictionary because it is the selected input method
+    private fun removeFromPersonalDictionary(word: String) {
+        contentResolver.delete(UserDictionary.Words.CONTENT_URI, "${UserDictionary.Words.WORD}=?", arrayOf(word))
+    }
+
+    private fun isInPersonalDictionary(word: String): Boolean =
+        contentResolver.query(UserDictionary.Words.CONTENT_URI, arrayOf(UserDictionary.Words.WORD),
+            "${UserDictionary.Words.WORD}=?", arrayOf(word), null)?.use { it.count > 0 } == true
+
+    /** The words in the suggestion strip with their place on the screen. A word that is drawn shortened is here in full. */
+    private fun wordsInStrip(): Map<String, Rect> = onMainThread {
+        val strip = keyboardView()?.rootView?.findViewById<ViewGroup>(R.id.suggestions_strip)
+        strip?.children.orEmpty().filterIsInstance<TextView>().filter { it.isShown && it.text.isNotEmpty() }.associate { view ->
+            val location = IntArray(2)
+            view.getLocationOnScreen(location)
+            view.contentDescription.toString() to Rect(location[0], location[1], location[0] + view.width, location[1] + view.height)
+        }
+    }
+
+    private fun awaitWordInStrip(word: String): Rect? {
+        waitFor(TIMEOUT_MS) { word in wordsInStrip() }
+        return wordsInStrip()[word]
+    }
+
+    private fun tapSymbolKey(character: Char) {
+        tap(assertKey(KeyCode.SYMBOL_ALPHA))
+        assertTrue("no key for '$character' on the symbols", waitFor(TIMEOUT_MS) { keyCenter(character.code) != null })
+        tapKey(character)
+        tap(assertKey(KeyCode.SYMBOL_ALPHA))
+        assertTrue("the letters did not come back", waitFor(TIMEOUT_MS) { keyCenter('e'.code) != null })
+    }
+
+    private fun assertKey(code: Int): Point {
+        val point = keyCenter(code)
+        assertNotNull("no key with code $code on the shown keyboard", point)
+        return point!!
+    }
+
+    private fun tap(point: Point) = press(point, 50)
+
+    private fun longPress(point: Point) = press(point, ViewConfiguration.getLongPressTimeout() + 300L)
+
+    private fun press(point: Point, durationMs: Long) {
+        val downTime = SystemClock.uptimeMillis()
+        injectMotion(MotionEvent.ACTION_DOWN, point, downTime)
+        SystemClock.sleep(durationMs)
+        injectMotion(MotionEvent.ACTION_UP, point, downTime)
+        device.waitForIdle()
+    }
 
     private fun keyboardView(): MainKeyboardView? = KeyboardSwitcher.getInstance().mainKeyboardView
 
@@ -231,11 +328,7 @@ class KeyboardTypingFlowTest {
         val point = keyCenter(character.lowercaseChar().code)
             ?: keyCenter(character.uppercaseChar().code)
         assertNotNull("no key for '$character' on the shown keyboard", point)
-        val downTime = SystemClock.uptimeMillis()
-        injectMotion(MotionEvent.ACTION_DOWN, point!!, downTime)
-        SystemClock.sleep(50)
-        injectMotion(MotionEvent.ACTION_UP, point, downTime)
-        device.waitForIdle()
+        tap(point!!)
     }
 
     private fun injectMotion(action: Int, point: Point, downTime: Long = SystemClock.uptimeMillis()) {
