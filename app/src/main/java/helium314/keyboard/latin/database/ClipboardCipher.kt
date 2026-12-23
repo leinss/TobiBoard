@@ -141,11 +141,17 @@ internal object ClipboardCipher : ClipboardEncryption {
         }
     }
 
+    /**
+     * The stored key, or a new one when there is none. getKey() and not getEntry(): getEntry() also
+     * returns null for an error of the Keystore, and generating a key then replaces the stored one,
+     * which makes every clip unreadable. Synchronized, so that two threads do not both make a key.
+     */
+    @Synchronized
     private fun key(): SecretKey? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
         return try {
             val keyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-            (keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey ?: generateKey()
+            keyStore.getKey(KEY_ALIAS, null) as? SecretKey ?: generateKey()
         } catch (e: Exception) {
             Log.e(TAG, "keystore unavailable", e)
             null
