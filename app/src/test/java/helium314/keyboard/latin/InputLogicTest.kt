@@ -20,6 +20,7 @@ import helium314.keyboard.keyboard.MainKeyboardView
 import helium314.keyboard.keyboard.internal.keyboard_parser.floris.KeyCode
 import helium314.keyboard.latin.ShadowFacilitator2.Companion.dictionaryWords
 import helium314.keyboard.latin.ShadowFacilitator2.Companion.lastAddedWord
+import helium314.keyboard.latin.ShadowFacilitator2.Companion.learnedWords
 import helium314.keyboard.latin.ShadowFacilitator2.Companion.unlearnedWords
 import helium314.keyboard.latin.SuggestedWords.SuggestedWordInfo
 import helium314.keyboard.latin.common.Constants
@@ -692,7 +693,7 @@ class InputLogicTest {
             assertEquals("", lastAddedWord)
             input(' ')
             assertEquals("an ${start}example.com/a_b?c=1&d=2 ", text)
-            assertEquals("${start}example.com/a_b?c=1&d=2", lastAddedWord)
+            assertEquals("", lastAddedWord) // the part after the "?" can be a secret
         }
         assertEquals(listOf("http", "https"), unlearnedWords)
 
@@ -723,8 +724,12 @@ class InputLogicTest {
         setText("")
         chainInput("leinss.xyz/blog/a_b?c=1&d=2")
         assertEquals("leinss.xyz/blog/a_b?c=1&d=2", composingText)
+        lastAddedWord = ""
         input(' ')
-        assertEquals("leinss.xyz/blog/a_b?c=1&d=2", lastAddedWord)
+        assertEquals("", lastAddedWord)
+        setText("")
+        chainInput("leinss.xyz/blog/a_b ")
+        assertEquals("leinss.xyz", lastAddedWord)
         for (end in listOf(". ", "? ", ", ", ") ", "! ", ": ")) {
             setText("")
             lastAddedWord = ""
@@ -1205,6 +1210,49 @@ class InputLogicTest {
         chainInput("foo.den")
         assertEquals("den", composingText)
         assertFalse(composer.isResumed)
+    }
+
+    @Test fun aLinkOrAnAddressWithASecretIsNotLearned() {
+        val login = "user:hunter2"
+        for (secret in listOf(
+            "https://example.com/reset?token=abc", "https://example.com/a#abc", "https://$login@example.com", "example.com/?a=b",
+            "www.example.com?a", "postgres://$login@example.com", "smb://hunter2@example.com", "$login@example.com",
+        )) {
+            setText("")
+            learnedWords.clear()
+            chainInput("an $secret ")
+            assertEquals("an $secret ", text)
+            assertEquals(listOf("an"), learnedWords - setOf("postgres", "smb", "user"), secret)
+        }
+        // only the domain of a link
+        for ((link, learned) in listOf(
+            "https://www.example.com/a/b" to "www.example.com", "http://example.com:8080" to "example.com",
+            "example.com/d/abc" to "example.com", "www.example.com" to "www.example.com", "max@example.com" to "max@example.com",
+            "(max@example.com" to "max@example.com",
+        )) {
+            setText("")
+            chainInput("$link ")
+            assertEquals(learned, lastAddedWord)
+            unlearnedWords.clear()
+            functionalKeyPress(KeyCode.DELETE)
+            assertTrue(learned in unlearnedWords, "$link: $unlearnedWords")
+        }
+        // in fields and with settings that keep more in one word
+        currentInputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        for (typed in listOf("localhost:3000/reset?token=abc", "ftp://$login@example.com", "example.com/reset?token=abc")) {
+            setText("")
+            learnedWords.clear()
+            chainInput("$typed ")
+            assertEquals(listOf(), learnedWords - setOf("ftp"), typed)
+        }
+        setInputType(InputType.TYPE_CLASS_TEXT)
+        latinIME.prefs().edit { putBoolean(Settings.PREF_URL_DETECTION, true) }
+        for (typed in listOf("ftp://$login@example.com", "example.com/reset?token=abc")) {
+            setText("")
+            learnedWords.clear()
+            chainInput("$typed ")
+            assertEquals(listOf(), learnedWords - setOf("ftp", "example"), typed)
+        }
     }
 
     // --- random typing into a real text field ---
@@ -2042,6 +2090,7 @@ class InputLogicTest {
         batchEdit = 0
         currentInputType = InputType.TYPE_CLASS_TEXT
         lastAddedWord = ""
+        learnedWords.clear()
         unlearnedWords.clear()
         dictionaryWords = setOf()
         failingTextReads = 0
@@ -2547,10 +2596,12 @@ class ShadowFacilitator2 {
                          ngramContext: NgramContext, timeStampInSeconds: Long,
                          blockPotentiallyOffensive: Boolean) {
         lastAddedWord = suggestion
+        learnedWords += suggestion
     }
     @Implementation
     fun unlearnFromUserHistory(word: String, ngramContext: NgramContext, timeStampInSeconds: Long, eventType: Int) {
         unlearnedWords += word
+        learnedWords -= word
     }
     @Implementation
     fun hasAtLeastOneInitializedMainDictionary() = dictionaryWords != null
@@ -2559,6 +2610,7 @@ class ShadowFacilitator2 {
     companion object {
         var lastAddedWord = ""
         val unlearnedWords = mutableListOf<String>()
+        val learnedWords = mutableListOf<String>() // without the unlearned ones
         var dictionaryWords: Set<String>? = setOf() // null without a main dictionary
     }
 }

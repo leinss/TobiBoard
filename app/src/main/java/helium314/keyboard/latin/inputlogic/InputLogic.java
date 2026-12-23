@@ -1721,7 +1721,11 @@ public final class InputLogic {
         return false;
     }
 
-    void unlearnWord(final String word, final SettingsValues settingsValues, final int eventType) {
+    void unlearnWord(final String typedWord, final SettingsValues settingsValues, final int eventType) {
+        // of a link only the domain was learned
+        final String learnedWord = StringUtilsKt.looksLikeAddress(typedWord)
+                ? StringUtilsKt.wordToLearn(typedWord, typedWord, settingsValues.mSpacingAndPunctuations) : null;
+        final String word = learnedWord == null ? typedWord : learnedWord;
         final NgramContext ngramContext = mConnection.getNgramContextFromNthPreviousWord(settingsValues.mSpacingAndPunctuations, 2);
         final long timeStampInSeconds = TimeUnit.MILLISECONDS.toSeconds(System.currentTimeMillis());
         mDictionaryFacilitator.unlearnFromUserHistory(word, ngramContext, timeStampInSeconds, eventType);
@@ -1928,10 +1932,11 @@ public final class InputLogic {
         // expect to receive non-words.
         if ((!settingsValues.needsToLookupSuggestions() && !mWordComposer.isBatchMode()) || TextUtils.isEmpty(suggestion))
             return;
-        String word = StringUtilsKt.stripTrailingSeparatorsAndConnectors(suggestion, settingsValues.mSpacingAndPunctuations);
-        // do not learn a part of an address like "mail@example" or "www.example"
-        if (StringUtilsKt.looksLikeAddress(suggestion) && !StringUtilsKt.isFullAddress(word)) return;
-        if (settingsValues.mIncognitoModeEnabled || settingsValues.mInputAttributes.mAsksForNoSuggestions) {
+        final CharSequence textBeforeCursor = StringUtilsKt.containsAddress(suggestion)
+                ? mConnection.getTextBeforeCursor(suggestion.length() + 1, 0) : null;
+        final String word = StringUtilsKt.wordToLearn(suggestion, textBeforeCursor, settingsValues.mSpacingAndPunctuations);
+        if (word == null) return;
+        if (!settingsValues.mayLearn()) {
             // don't add to history, but still adjust confidences
             // otherwise incognito input fields can be very annoying when the wrong language is active
             mDictionaryFacilitator.adjustConfidences(word, wasAutoCapitalized);
@@ -1954,8 +1959,7 @@ public final class InputLogic {
         if (mLastComposedWord == LastComposedWord.NOT_A_COMPOSED_WORD // we want a last composed word, also to avoid storing consecutive emojis
             || mWordComposer.isComposingWord() // emoji will be part of the word in this case, better do nothing
             || !settingsValues.mBigramPredictionEnabled // this is only for next word suggestions, so they need to be enabled
-            || settingsValues.mIncognitoModeEnabled
-            || settingsValues.mInputAttributes.mAsksForNoSuggestions
+            || !settingsValues.mayLearn()
             || !settingsValues.needsToLookupSuggestions()
             || !StringUtilsKt.isEmoji(text)
             || mConnection.hasSlowInputConnection()

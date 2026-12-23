@@ -22,6 +22,7 @@ import helium314.keyboard.latin.common.nonWordCodePointAndNoSpaceBeforeCursor
 import helium314.keyboard.latin.common.splitOnWhitespace
 import helium314.keyboard.latin.common.stripTrailingSeparatorsAndConnectors
 import helium314.keyboard.latin.common.wordForDictionary
+import helium314.keyboard.latin.common.wordToLearn
 import helium314.keyboard.latin.inputlogic.InputLogic
 import helium314.keyboard.latin.settings.SpacingAndPunctuations
 import helium314.keyboard.latin.utils.ScriptUtils
@@ -171,6 +172,24 @@ class StringUtilsTest {
         for (text in listOf("", "www", "http:/", "http", "leinss.xyz", "bla.com/www.txt", "awww.", "xhttp://a", "ftp://a", "mail@www.example.com", "www.a b"))
             assertEquals(null, find(text), text)
         assertEquals(null, find("siehe:https://a", 3))
+    }
+
+    @Test fun `what the keyboard learns of a typed word`() {
+        val sp = SpacingAndPunctuations(ApplicationProvider.getApplicationContext<App>().resources, false)
+        val login = "user:hunter2"
+        fun learn(word: String, before: String = "") = wordToLearn(word, before + word, sp)
+        for (word in listOf("Hallo", "@name", "max@example.com", "example.com", "www.example.com")) assertEquals(word, learn(word))
+        assertEquals("word", learn("word:"))
+        assertEquals("max@example.com", learn("max@example.com."))
+        assertEquals("www.example.com", learn("https://www.example.com:8080/a/b"))
+        assertEquals("example.com", learn("HTTP://example.com/?"))
+        for (word in listOf("max@", "max@example", "www.", "https://", "https://example.com/?a=b", "example.com/#a", "example.com/a@b",
+            "https://$login@example.com", "ftp://$login@example.com", "ftp://example.com/a", "$login@example.com", "localhost/a?b=c"))
+            assertEquals(null, learn(word), word)
+        for (before in listOf("an ", "an\n", "(", "<", "\"", "„")) assertEquals("max@example.com", learn("max@example.com", before), before)
+        for (before in listOf(":", "/", "$", "=", ",", "a")) assertEquals(null, learn("max@example.com", before), before)
+        assertEquals(null, wordToLearn("max@example.com", "another text", sp)) // the cursor has moved away
+        assertEquals(null, wordToLearn("max@example.com", null, sp))
     }
 
     @Test fun `find a domain`() {

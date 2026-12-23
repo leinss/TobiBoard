@@ -331,10 +331,32 @@ fun wordForDictionary(typedWord: String) = if (looksLikeAddress(typedWord)) type
 /** whether [word] is a link or an e-mail address with a full domain, "www.example" and "mail@example" have none */
 fun isFullAddress(word: String): Boolean {
     if (!looksLikeAddress(word)) return false
-    val domain = if (findLink(word, 0) == null && findDomain(word, 0) == null) word.substringAfterLast('@')
-        else word.replace(LINK_PREFIX, "").takeWhile { it !in "/?#:" }
+    val domain = if (isLink(word)) word.replace(LINK_PREFIX, "").takeWhile { it !in "/?#:" } else word.substringAfterLast('@')
     val topLevelDomain = domain.substringAfterLast('.', "")
     return topLevelDomain.length > 1 && topLevelDomain.all { it.isLetter() }
+}
+
+private fun isLink(address: String) = findLink(address, 0) != null || findDomain(address, 0) != null
+
+/** whether [word] is a link or an e-mail address, the start of one, or has one in it */
+fun containsAddress(word: String) =
+    word.indexOf('@') > 0 || "://" in word || word.splitOnWhitespace().any { lengthOfAddressAtEnd(it) > 0 }
+
+/**
+ * What the keyboard learns without being asked from the typed [word], null if nothing. [textBeforeCursor] ends
+ * with the word. Of a link that is only the domain, because the path can hold a secret, and nothing of a link
+ * with a "?", "#" or "@". An e-mail address must follow a space, a bracket or a quote, because the password and
+ * the host in the address of a server look like one. A part like "mail@example" is not learned.
+ */
+fun wordToLearn(word: String, textBeforeCursor: CharSequence?, spacingAndPunctuations: SpacingAndPunctuations): String? {
+    if (!containsAddress(word)) // "localhost/a?b=c" is one word in a field for links
+        return stripTrailingSeparatorsAndConnectors(word, spacingAndPunctuations).takeIf { stripped -> stripped.none { it in "/?#" } }
+    val address = wordForDictionary(word)
+    if (!isFullAddress(address)) return null
+    if (isLink(address)) return if (address.any { it in "?#@" }) null else address.substringAfter("://").takeWhile { it !in "/:" }
+    if (textBeforeCursor == null || !textBeforeCursor.endsWith(word)) return null
+    val charBefore = textBeforeCursor.getOrNull(textBeforeCursor.length - word.length - 1)
+    return address.takeIf { charBefore == null || charBefore.isWhitespace() || charBefore in "([<\"'„“" }
 }
 
 // actually this should not be in STRING Utils, but only used for getTouchedWordRange

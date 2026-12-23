@@ -362,6 +362,11 @@ public class SettingsValues {
                 && (mAutoCorrectEnabled || mSuggestionsEnabledPerUserSettings);
     }
 
+    /** whether the keyboard may store what is typed, which a field that asks for no suggestions does not expect */
+    public boolean mayLearn() {
+        return !mIncognitoModeEnabled && !mInputAttributes.mAsksForNoSuggestions;
+    }
+
     /**
      * Treats a field that asks for no suggestions as it wants. These values are used until another field
      * gets the focus or a setting changes.
