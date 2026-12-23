@@ -1512,6 +1512,8 @@ public final class InputLogic {
                 mWordComposer.applyProcessedEvent(event);
                 StatsUtils.onBackspacePressed(1);
             }
+            // a part of the words that went into the address is deleted, so their old text is no longer right
+            if (mWordComposer.getTypedWord().length() < mTypedLengthInDomain) mWordsInDomain.clear();
             if (mWordComposer.isComposingWord()) {
                 setComposingTextInternal(getTextWithUnderline(mWordComposer.getTypedWord()), 1);
                 final int startOfLastWord = wasAddress ? getStartOfLastWord(mWordComposer.getTypedWord(), inputTransaction.getSettingsValues()) : 0;
@@ -2166,7 +2168,7 @@ public final class InputLogic {
     /** Keeps the text as it is. The word composer must stop too, or the next key writes its word a second time. */
     private void cancelComposing() {
         mConnection.finishComposingText();
-        mWordComposer.reset();
+        resetComposingState(false);
     }
 
     private void restartSuggestions(final TextRange range) {
@@ -2196,6 +2198,7 @@ public final class InputLogic {
             }
         }
         setComposingWord(typedWordString);
+        mWordsInDomain.clear(); // they belong to the word that was composing before
         mWordComposer.setCursorPositionWithinWord(typedWordString.codePointCount(0, numberOfCharsInWordBeforeCursor));
         mConnection.setComposingRegion(expectedCursorPosition - numberOfCharsInWordBeforeCursor,
                 expectedCursorPosition + range.getNumberOfCharsInWordAfterCursor());
@@ -2488,10 +2491,10 @@ public final class InputLogic {
      */
     private void resetComposingState(final boolean alsoResetLastComposedWord) {
         mWordComposer.reset();
+        mWordsInDomain.clear();
         if (alsoResetLastComposedWord) {
             mLastComposedWord = LastComposedWord.NOT_A_COMPOSED_WORD;
             mWordsSinceSpace.clear();
-            mWordsInDomain.clear();
         }
     }
 

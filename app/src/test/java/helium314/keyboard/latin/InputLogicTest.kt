@@ -1130,6 +1130,27 @@ class InputLogicTest {
         shorter.close()
     }
 
+    @Test fun aBackspaceIntoATakenBackWordForgetsItsOldText() {
+        fun typeAfterPick(typed: String, steps: List<String>): String {
+            val field = RealField()
+            field.type(typed)
+            field.act { latinIME.pickSuggestionManually(SuggestedWordInfo(typed + "zz", "", 0, 0, null, 0, 0)) }
+            for (step in steps) when (step) {
+                "DEL" -> field.act { pressDelete() }
+                ".com" -> field.act { latinIME.onTextInput(step) }
+                else -> field.type(step)
+            }
+            return field.text.also { field.close() }
+        }
+        latinIME.prefs().edit { putBoolean(Settings.PREF_AUTOSPACE_AFTER_SUGGESTION, false) }
+        currentInputType = InputType.TYPE_CLASS_TEXT
+        assertEquals("oz.c", typeAfterPick("o", listOf("@", "DEL", "DEL", ".com", "DEL", "DEL")))
+        assertEquals("o.den", typeAfterPick("o", listOf("@", "DEL", "DEL", "DEL", ".den")))
+        assertEquals("oza.den", typeAfterPick("o", listOf("@", "DEL", "DEL", "a.den")))
+        assertEquals("oza.c", typeAfterPick("o", listOf("@", "DEL", "DEL", "a", ".com", "DEL", "DEL")))
+        assertEquals("ozz.c", typeAfterPick("o", listOf("@", "DEL", ".com", "DEL", "DEL"))) // nothing of the word is deleted
+    }
+
     @Test fun aPickedSuggestionStaysInAnAddress() {
         chainInput("lein")
         pickSuggestion("leinss")
