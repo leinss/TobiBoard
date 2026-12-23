@@ -639,14 +639,10 @@ private object AppUpgrade {
                 else Settings.CLIPBOARD_RETENTION_PRESETS.minBy { kotlin.math.abs(it - stored) }
             prefs.edit { putInt(Settings.PREF_CLIPBOARD_HISTORY_RETENTION_TIME, retention) }
         }
-        // 6.1.0 to 7.7.0 named the learned-words folders with a short R8 class name. Later
-        // releases cannot read them, and "delete learned words" did not find them (R-12).
-        // Releases 7.7.1 to 7.17.3 skipped this step.
-        if (oldVersion <= 8036) {
-            DeviceProtectedUtils.getFilesDir(context).listFiles()?.forEach {
-                if (isOrphanedLearnedWordsDict(it.name)) it.deleteRecursively()
-            }
-        }
+        // Releases up to 6.8.16 named the learned-words folders with a short R8 class name, so the
+        // current one finds neither the words nor, for "delete learned words", the folders (R-12).
+        // The dictionaries are in the normal files dir, not in the device protected one.
+        if (oldVersion <= 8036) takeOverLearnedWords(context.filesDir)
         // Up to 7.12.2 the crash reports were in the external files dir, which other apps with the
         // storage permission can read on Android 9 and lower. 7.13.0 did not delete them.
         if (oldVersion in 1..8036) {
@@ -674,3 +670,21 @@ private val WRITABLE_DICT_NAMES = setOf("UserHistoryDictionary", "userunigram", 
 /** True for a top-level "*.dict" entry in filesDir that no current dictionary uses (R-12). */
 internal fun isOrphanedLearnedWordsDict(fileName: String): Boolean =
     fileName.endsWith(".dict") && fileName.substringBefore('.').removePrefix("spellcheck_") !in WRITABLE_DICT_NAMES
+
+/**
+ * Gives the newest orphaned learned-words folder of each language the current name, so that the
+ * words stay, and deletes the older ones. A current folder is never replaced.
+ */
+internal fun takeOverLearnedWords(filesDir: File) {
+    val orphans = filesDir.listFiles().orEmpty().filter { isOrphanedLearnedWordsDict(it.name) }
+    orphans.groupBy { it.name.substringAfter('.') }.forEach { (languageAndExtension, folders) ->
+        val current = File(filesDir, "UserHistoryDictionary.$languageAndExtension")
+        val newest = folders.filter { it.isDirectory && !it.name.startsWith("spellcheck_") }.maxByOrNull { it.lastModified() }
+        if (newest != null && !current.exists()) {
+            // The files in it repeat the name of the folder: "c.de.dict/c.de.dict.body".
+            newest.listFiles()?.forEach { it.renameTo(File(newest, current.name + it.name.substringAfter(languageAndExtension))) }
+            if (!newest.renameTo(current)) Log.e("upgrade", "could not take over the learned words")
+        }
+        folders.forEach { if (it != newest || current.exists()) it.deleteRecursively() }
+    }
+}
