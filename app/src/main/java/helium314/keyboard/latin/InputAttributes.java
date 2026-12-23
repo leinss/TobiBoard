@@ -34,6 +34,8 @@ public final class InputAttributes {
     final public boolean mIsPasswordField;
     final public boolean mShouldShowSuggestions;
     final public boolean mMayOverrideShowingSuggestions;
+    /** The app asks for no suggestions. Such a field can hold user names or codes, so nothing is learned or corrected in it. */
+    final public boolean mAsksForNoSuggestions;
     final public boolean mApplicationSpecifiedCompletionOn;
     final public boolean mShouldInsertSpacesAutomatically;
     final public boolean mShouldShowVoiceInputKey;
@@ -75,6 +77,7 @@ public final class InputAttributes {
             }
             mShouldShowSuggestions = false;
             mMayOverrideShowingSuggestions = false;
+            mAsksForNoSuggestions = false;
             mInputTypeShouldAutoCorrect = false;
             mApplicationSpecifiedCompletionOn = false;
             mShouldInsertSpacesAutomatically = false;
@@ -95,6 +98,7 @@ public final class InputAttributes {
         // Make sure that passwords are not displayed in {@link SuggestionStripView}.
         mShouldShowSuggestions = !mIsPasswordField && !flagNoSuggestions;
         mMayOverrideShowingSuggestions = !mIsPasswordField;
+        mAsksForNoSuggestions = flagNoSuggestions;
 
         mShouldInsertSpacesAutomatically = InputTypeUtils.isAutoSpaceFriendlyType(mInputType);
 
@@ -118,13 +122,12 @@ public final class InputAttributes {
         // autocorrect if explicitly wanted, but also for most multi-line input types (like AOSP keyboard)
         // originally, URI and email were always excluded from autocorrect (in Suggest.java), but this is
         //  and unexpected place, and if the input field explicitly requests autocorrect we should follow the flag
-        mInputTypeShouldAutoCorrect = flagAutoCorrect || (
+        mInputTypeShouldAutoCorrect = !flagNoSuggestions && (flagAutoCorrect || (
                 flagMultiLine
                 && variation != InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT
                 && variation != InputType.TYPE_TEXT_VARIATION_URI
                 && !InputTypeUtils.isEmailVariation(variation)
-                && !flagNoSuggestions
-        );
+        ));
 
         mApplicationSpecifiedCompletionOn = flagAutoComplete && isFullscreenMode;
 

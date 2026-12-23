@@ -1833,7 +1833,7 @@ public final class InputLogic {
         String word = StringUtilsKt.stripTrailingSeparatorsAndConnectors(suggestion, settingsValues.mSpacingAndPunctuations);
         // do not learn a part of an address like "mail@example"
         if (StringUtilsKt.looksLikeEmailAddress(word) && !StringUtilsKt.isFullEmailAddress(word)) return;
-        if (settingsValues.mIncognitoModeEnabled) {
+        if (settingsValues.mIncognitoModeEnabled || settingsValues.mInputAttributes.mAsksForNoSuggestions) {
             // don't add to history, but still adjust confidences
             // otherwise incognito input fields can be very annoying when the wrong language is active
             mDictionaryFacilitator.adjustConfidences(word, wasAutoCapitalized);
@@ -1857,6 +1857,7 @@ public final class InputLogic {
             || mWordComposer.isComposingWord() // emoji will be part of the word in this case, better do nothing
             || !settingsValues.mBigramPredictionEnabled // this is only for next word suggestions, so they need to be enabled
             || settingsValues.mIncognitoModeEnabled
+            || settingsValues.mInputAttributes.mAsksForNoSuggestions
             || !settingsValues.needsToLookupSuggestions()
             || !StringUtilsKt.isEmoji(text)
             || mConnection.hasSlowInputConnection()

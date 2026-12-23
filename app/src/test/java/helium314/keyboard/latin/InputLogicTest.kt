@@ -45,6 +45,7 @@ import kotlin.streams.asSequence
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
@@ -656,6 +657,87 @@ class InputLogicTest {
         assertEquals("an max.muster@example.com", text)
         input('u')
         assertEquals("an max.muster@example.com u", text) // the space after a picked word stays
+    }
+
+    // --- a field that asks for no suggestions ---
+
+    private val noSuggestionsField = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+
+    @Test fun aFieldThatAsksForNoSuggestionsShowsThemByDefault() {
+        setInputType(noSuggestionsField)
+        assertTrue(settingsValues.isSuggestionsEnabledPerUserSettings)
+        chainInput("hello")
+        assertEquals("hello", text)
+        assertEquals("hello", composingText)
+
+        val withoutSuggestions = listOf(
+            InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT, InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS, // a page in a browser
+            InputType.TYPE_TEXT_VARIATION_PASSWORD, InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+        )
+        for (variation in withoutSuggestions) {
+            setText("")
+            setInputType(noSuggestionsField or variation)
+            assertFalse(settingsValues.needsToLookupSuggestions(), "variation $variation")
+            chainInput("hello")
+            assertEquals("hello", text)
+            assertEquals("", composingText)
+        }
+        // a page that does not ask for it has suggestions as before
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT)
+        assertTrue(settingsValues.isSuggestionsEnabledPerUserSettings)
+    }
+
+    @Test fun suggestionsThatWereSwitchedOffByHandStayOff() {
+        latinIME.prefs().edit { putBoolean(Settings.PREF_ALWAYS_SHOW_SUGGESTIONS, false) }
+        setInputType(noSuggestionsField)
+        assertFalse(settingsValues.needsToLookupSuggestions())
+        chainInput("hello")
+        assertEquals("hello", text)
+        assertEquals("", composingText)
+        setInputType(InputType.TYPE_CLASS_TEXT)
+        assertTrue(settingsValues.needsToLookupSuggestions())
+    }
+
+    @Test fun nothingIsLearnedInAFieldThatAsksForNoSuggestions() {
+        setInputType(noSuggestionsField)
+        chainInput("tobi42 hello, ")
+        assertEquals("tobi42 hello, ", text)
+        pickSuggestion("example")
+        input(' ')
+        glideTypingInput("glide")
+        input(' ')
+        input(0x1F36D) // an emoji after a word is learned as the next word
+        assertEquals("", lastAddedWord)
+        // a word that is changed after the cursor moved to it is learned when the cursor leaves it
+        setText("hello you")
+        setCursorPosition(5)
+        input('w')
+        setCursorPosition(0)
+        assertEquals("", lastAddedWord)
+
+        setText("")
+        setInputType(InputType.TYPE_CLASS_TEXT)
+        chainInput("hello ")
+        assertEquals("hello", lastAddedWord)
+    }
+
+    @Test fun nothingIsCorrectedInAFieldThatAsksForNoSuggestions() {
+        for (moreAutoCorrection in listOf(false, true)) {
+            latinIME.prefs().edit {
+                putBoolean(Settings.PREF_AUTO_CORRECTION, true)
+                putBoolean(Settings.PREF_MORE_AUTO_CORRECTION, moreAutoCorrection)
+            }
+            for (flag in listOf(0, InputType.TYPE_TEXT_FLAG_MULTI_LINE, InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)) {
+                setText("")
+                setInputType(noSuggestionsField or flag)
+                assertFalse(settingsValues.mAutoCorrectEnabled, "flag $flag, more auto-correction $moreAutoCorrection")
+                chainInput("hullo")
+                getAutocorrectedWithSpaceAfter("hello", "hullo")
+                assertEquals("hullo ", text)
+            }
+            setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+            assertTrue(settingsValues.mAutoCorrectEnabled)
+        }
     }
 
     @Test fun noCapitalLetterInsideAnAddress() {
@@ -1405,7 +1487,7 @@ private val ic = object : InputConnection {
             failingTextReads--
             return null
         }
-        return textBeforeCursor.take(p0)
+        return textBeforeCursor.takeLast(p0)
     }
     // pretty clear (though this may be slow depending on the editor)
     override fun getTextAfterCursor(p0: Int, p1: Int): CharSequence = textAfterCursor.take(p0)
