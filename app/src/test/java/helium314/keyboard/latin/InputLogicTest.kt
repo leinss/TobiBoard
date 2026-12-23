@@ -591,6 +591,11 @@ class InputLogicTest {
         setText("an 123@example.com")
         setCursorPosition(5)
         assertEquals("123@example.com", composingText)
+
+        val longAddress = "somebody.with-a-very-long-name@department.of.many.words.example.com"
+        setText("an $longAddress")
+        setCursorPosition("an $longAddress".length - 2)
+        assertEquals(longAddress, composingText)
     }
 
     @Test fun typingGoesOnWithAnAddressThatIsNotComposed() {
