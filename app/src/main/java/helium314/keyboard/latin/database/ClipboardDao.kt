@@ -377,10 +377,8 @@ class ClipboardDao private constructor(
             return
 
         lastClearOldClips = SystemClock.elapsedRealtime()
-        val retentionTime = Settings.getValues()?.mClipboardHistoryRetentionTime
-            ?: Settings.CLIPBOARD_RETENTION_NO_LIMIT_MINUTES.toLong()
-        if (retentionTime >= Settings.CLIPBOARD_RETENTION_NO_LIMIT_MINUTES) return
-        val minTime = System.currentTimeMillis() - retentionTime * 60 * 1000L
+        val retentionTime = Settings.getValues()?.mClipboardHistoryRetentionTime ?: return
+        val minTime = oldestTimeToKeep(retentionTime, System.currentTimeMillis()) ?: return
         if (!cache.removeAll { it.timeStamp < minTime && !it.isPinned })
             return // nothing was removed
 
@@ -542,6 +540,17 @@ class ClipboardDao private constructor(
             } catch (t: Throwable) {
                 Log.e(TAG, "VACUUM after the clipboard encryption migration failed", t)
             }
+        }
+
+        /**
+         * Clips older than the returned time are deleted, null means that none is. Only a preset
+         * deletes: "no limit" has two stored values (the current one is negative), and a value that
+         * the user cannot choose says nothing about what may go.
+         */
+        internal fun oldestTimeToKeep(retentionMinutes: Long, now: Long): Long? {
+            if (Settings.isClipboardRetentionUnlimited(retentionMinutes)) return null
+            if (Settings.CLIPBOARD_RETENTION_PRESETS.none { it.toLong() == retentionMinutes }) return null
+            return now - retentionMinutes * 60 * 1000L
         }
 
         private var instance: ClipboardDao? = null
