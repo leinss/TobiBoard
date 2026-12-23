@@ -61,6 +61,9 @@ class SecretRedactionTest {
         assertFalse(userText in text, "the text of the user is in: $text")
     }
 
+    /** Only the lines of the client: a thread that another test left behind can write to the same log. */
+    private fun clientLog() = Log.getLog().filter { it.tag == "OpenRouterClient" }.map { it.message }
+
     private fun audio(): File = tmp.newFile().apply { writeBytes(ByteArray(64)) }
 
     private fun client(
@@ -105,7 +108,7 @@ class SecretRedactionTest {
             val e = assertFailsWith<OpenRouterException>(name) { send() }
             assertEquals("API error: 403", e.message, name)
             // Without this line the test would also pass when nothing is logged at all.
-            assertEquals(listOf("API error 403, code none"), Log.getLog().map { it.message }, name)
+            assertEquals(listOf("API error 403, code none"), clientLog(), name)
             assertNoSecretLogged()
         }
     }
@@ -121,7 +124,7 @@ class SecretRedactionTest {
             Log.clearForTests()
             val send = requests(key) { FakeHttpConnection(it, 401, { body }) }.values.first()
             assertFailsWith<OpenRouterException> { send() }
-            assertEquals(listOf("API error 401, code $code"), Log.getLog().map { it.message }, body)
+            assertEquals(listOf("API error 401, code $code"), clientLog(), body)
         }
     }
 
