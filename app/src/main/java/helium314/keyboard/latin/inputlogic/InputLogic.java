@@ -1587,9 +1587,11 @@ public final class InputLogic {
 
     /** whether typing leaves {@code word} in one composing word */
     private boolean isOneWord(final String word, final SettingsValues sv) {
-        return word.codePoints().noneMatch(sv.mSpacingAndPunctuations::isWordSeparator)
-                || StringUtilsKt.looksLikeEmailAddress(word)
-                || textBeforeCursorMayBeUrlOrSimilar(sv, false);
+        if (StringUtilsKt.looksLikeEmailAddress(word) || textBeforeCursorMayBeUrlOrSimilar(sv, false)) return true;
+        for (final int codePoint : StringUtils.toCodePointArray(word)) {
+            if (sv.isWordSeparator(codePoint)) return false;
+        }
+        return true;
     }
 
     String getWordAtCursor(final SettingsValues settingsValues, final String currentKeyboardScript) {
