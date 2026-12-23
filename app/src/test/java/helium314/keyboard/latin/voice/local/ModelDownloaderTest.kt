@@ -174,7 +174,7 @@ class ModelDownloaderTest {
 
         assertEquals(listOf<DownloadState>(DownloadState.Failed("Invalid access token")), states)
         assertTrue("expected no request, got ${server.requests}", server.requests.isEmpty())
-        assertTrue(Log.getLog().none { it.message.contains("xyz") })
+        assertTrue(Log.getLog().none { it.message.contains("test-token") }) // "xyz" is in the package name too
     }
 
     @Test fun aContentRangeThatDoesNotContinueOurPartFileRestartsTheDownloadFromScratch() = runBlocking {
