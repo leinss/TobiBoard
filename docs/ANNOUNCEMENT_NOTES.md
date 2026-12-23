@@ -68,11 +68,11 @@ error that costs the most.
 > **Replacement:** "Clipboard history is encrypted at rest with AES-256-GCM using an Android
 > Keystore key, hardware-backed where the device supports it, on Android 6 and newer. It is
 > never uploaded and is excluded from backups. If the Keystore cannot produce a key, the clip
-> is dropped rather than stored in plain text."
+> is not stored: it stays in memory until the keyboard restarts."
 
 Reason: two corrections. `ClipboardCipher.kt:69-79` requests neither StrongBox nor attestation,
 so hardware backing is whatever the device provides, not something the app guarantees. And
-since W7-P1 and P7 the failure mode is worth stating outright, because dropping a clip rather
+since W7-P1 and P7 the failure mode is worth stating outright, because not storing a clip rather
 than saving it readable is the strongest privacy claim in the app.
 
 Two bullets are unchanged and now carry more evidence than they did:

@@ -21,7 +21,7 @@ Select rough text, long-press Return, hit Fix. Back as clean text in the same la
 </ul>
 
 <b>Clipboard history — stays on your device</b>
-Long-press the clipboard icon to browse everything you've copied. See when it was copied and how often you paste it. Copied text is encrypted at rest with AES-256-GCM using an Android Keystore key, hardware-backed where the device supports it, on Android 6 and newer. If the Keystore cannot produce a key, the clip is dropped rather than saved in plain text.
+Long-press the clipboard icon to browse everything you've copied. See when it was copied and how often you paste it. Copied text is encrypted at rest with AES-256-GCM using an Android Keystore key, hardware-backed where the device supports it, on Android 6 and newer. If the Keystore cannot produce a key, the clip is not saved: it stays in memory until the keyboard restarts.
 <ul>
   <li>Pin entries you paste often so they're always at the top</li>
   <li>Add labels to find things later</li>
