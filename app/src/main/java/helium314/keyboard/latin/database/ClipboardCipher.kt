@@ -5,6 +5,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import helium314.keyboard.latin.utils.Log
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -35,8 +36,15 @@ internal interface ClipboardEncryption {
 
     fun encrypt(plaintext: String): String?
 
+    /**
+     * Returns the text, or null when it cannot be read now: the keystore can fail for a moment.
+     * Throws [DamagedClipException] when this key can never read [encoded].
+     */
     fun decrypt(encoded: String): String?
 }
+
+/** The stored text is no ciphertext of this key: wrong format, or its authentication tag does not match. */
+internal class DamagedClipException(cause: Throwable? = null) : GeneralSecurityException(cause)
 
 /**
  * Encrypts clipboard-history text and annotations at rest with an AES-256-GCM key held in the
@@ -121,11 +129,12 @@ internal object ClipboardCipher : ClipboardEncryption {
         }
     }
 
-    /** Returns the plaintext or null if the value can't be decrypted (key lost / corrupt row). */
     override fun decrypt(encoded: String): String? {
         val k = key() ?: return null
         return try {
             GcmCodec.decrypt(k, encoded)
+        } catch (e: DamagedClipException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "decrypt failed", e)
             null

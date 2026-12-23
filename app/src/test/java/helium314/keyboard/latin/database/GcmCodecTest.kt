@@ -17,9 +17,11 @@ import javax.crypto.CipherSpi
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 
 /**
@@ -52,13 +54,24 @@ class GcmCodecTest {
         val key = softwareKey()
         val raw = Base64.decode(GcmCodec.encrypt(key, "important"), Base64.NO_WRAP)
         raw[raw.size - 1] = (raw[raw.size - 1] + 1).toByte() // corrupt the GCM authentication tag
-        assertFailsWith<Exception> { GcmCodec.decrypt(key, Base64.encodeToString(raw, Base64.NO_WRAP)) }
+        assertFailsWith<DamagedClipException> { GcmCodec.decrypt(key, Base64.encodeToString(raw, Base64.NO_WRAP)) }
     }
 
     @Test
     fun wrongKeyIsRejected() {
         val encoded = GcmCodec.encrypt(softwareKey(), "data")
-        assertFailsWith<Exception> { GcmCodec.decrypt(softwareKey(), encoded) }
+        assertFailsWith<DamagedClipException> { GcmCodec.decrypt(softwareKey(), encoded) }
+    }
+
+    @Test
+    fun wrongDataIsDamagedButAFailingKeyIsNot() {
+        for (wrong in listOf("", "plain text", "AAAA", "ä%&"))
+            assertFailsWith<DamagedClipException>(wrong) { GcmCodec.decrypt(softwareKey(), wrong) }
+        // The key itself fails, as with a Keystore that is not ready: the row has to stay.
+        val failure = assertFailsWith<InvalidKeyException> {
+            GcmCodec.decrypt(SecretKeySpec(ByteArray(5), "AES"), GcmCodec.encrypt(softwareKey(), "data"))
+        }
+        assertFalse(failure is DamagedClipException)
     }
 
     @Test
