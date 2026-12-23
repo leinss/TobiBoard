@@ -326,6 +326,11 @@ public final class WordComposer {
         mIsResumed = true;
     }
 
+    /** The word was typed right now and may be auto-corrected, unlike one that was resumed. */
+    public void unsetResumed() {
+        mIsResumed = false;
+    }
+
     /**
      * Returns the word as it was typed, without any correction applied.
      * @return the word that was typed so far. Never returns null.

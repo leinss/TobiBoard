@@ -15,6 +15,7 @@ import helium314.keyboard.event.Event
 import helium314.keyboard.keyboard.KeyboardSwitcher
 import helium314.keyboard.keyboard.MainKeyboardView
 import helium314.keyboard.keyboard.internal.keyboard_parser.floris.KeyCode
+import helium314.keyboard.latin.ShadowFacilitator2.Companion.dictionaryWords
 import helium314.keyboard.latin.ShadowFacilitator2.Companion.lastAddedWord
 import helium314.keyboard.latin.ShadowFacilitator2.Companion.unlearnedWords
 import helium314.keyboard.latin.SuggestedWords.SuggestedWordInfo
@@ -474,8 +475,8 @@ class InputLogicTest {
         assertEquals("gehts", composingText)
         assertEquals("wie", lastAddedWord)
         setText("")
-        chainInput("bla.com")
-        assertEquals("com", composingText)
+        chainInput("bla.comma")
+        assertEquals("comma", composingText)
         assertEquals("bla", lastAddedWord)
     }
 
@@ -650,8 +651,18 @@ class InputLogicTest {
         setText("")
         chainInput("bla")
         input(".com")
-        assertEquals("com", composingText)
-        assertEquals("bla", lastAddedWord)
+        assertEquals("bla.com", composingText)
+        setText("")
+        chainInput("www2.bla")
+        input(".com")
+        assertEquals("www2.bla.com", composingText)
+        chainInput("ma")
+        assertEquals("www2.bla.comma", text)
+        assertEquals("comma", composingText)
+        setText("")
+        chainInput("bla")
+        input(".wie")
+        assertEquals("wie", composingText)
     }
 
     @Test fun theTypedAddressIsNotInsertedTwice() {
@@ -688,13 +699,204 @@ class InputLogicTest {
         assertEquals(long, composingText)
     }
 
-    @Test fun aDomainWithoutTheStartOfALinkIsSplitAsBefore() {
-        chainInput("leinss.xyz")
-        assertEquals("leinss", lastAddedWord)
-        assertEquals("xyz", composingText)
+    // --- "example.com" is one word because of its ending ---
+
+    @Test fun aDomainIsOneWordAsSoonAsItsEndingIsComplete() {
+        for (domain in listOf("leinss.xyz", "Leinss.xyz", "consulting.leinss.xyz", "bbc.co.uk", "münchen-2.de", "a1.b2.org")) {
+            setText("")
+            chainInput("auf $domain")
+            assertEquals("auf $domain", text)
+            assertEquals(domain, composingText)
+            lastAddedWord = ""
+            input(' ')
+            assertEquals("auf $domain ", text)
+            assertEquals(domain, lastAddedWord)
+        }
+        // what was typed before the ending is no word of its own
+        assertEquals(listOf("leinss", "Leinss", "leinss", "consulting", "bbc.co", "münchen-2", "b2", "a1"), unlearnedWords.filter { it != "bbc" })
+
+        setText("")
+        chainInput("leinss.xyz/blog/a_b?c=1&d=2")
+        assertEquals("leinss.xyz/blog/a_b?c=1&d=2", composingText)
+        input(' ')
+        assertEquals("leinss.xyz/blog/a_b?c=1&d=2", lastAddedWord)
+        for (end in listOf(". ", "? ", ", ", ") ", "! ", ": ")) {
+            setText("")
+            lastAddedWord = ""
+            chainInput("(leinss.xyz$end")
+            assertEquals("(leinss.xyz$end", text)
+            assertEquals("leinss.xyz", lastAddedWord)
+        }
+    }
+
+    @Test fun anAutocorrectionBeforeTheEndingIsTakenBack() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        chainInput("auf consultin")
+        getAutocorrectedWithSeparatorAfter("consulting", "consultin", '.')
+        chainInput("leinss")
+        getAutocorrectedWithSeparatorAfter("leins", "leinss", '.')
+        chainInput("xy")
+        assertEquals("auf consulting.leins.xy", text)
+        assertEquals("xy", composingText)
+        input('z'.code, changesTextBefore = true)
+        assertEquals("auf consultin.leinss.xyz", text)
+        assertEquals("consultin.leinss.xyz", composingText)
+        assertEquals(listOf("leins", "consulting"), unlearnedWords)
+        input(' ')
+        assertEquals("auf consultin.leinss.xyz ", text)
+        assertEquals("consultin.leinss.xyz", lastAddedWord)
+    }
+
+    @Test fun anAutocorrectionComesBackIfTheEndingGoesOnAsAWord() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        chainInput("na gzt")
+        getAutocorrectedWithSeparatorAfter("gut", "gzt", '.')
+        input('d')
+        input('e'.code, changesTextBefore = true)
+        assertEquals("na gzt.de", text)
+        assertEquals("gzt.de", composingText)
+        lastAddedWord = ""
+        input('n'.code, changesTextBefore = true)
+        assertEquals("na gut.den", text)
+        assertEquals("den", composingText)
+        assertEquals("gut", lastAddedWord)
+        input('m')
+        // the last word is still corrected, as every word that was just typed
+        getAutocorrectedWithSpaceAfter("denn", "denm")
+        assertEquals("na gut.denn ", text)
+        assertEquals("denn", lastAddedWord)
+
+        setText("")
+        chainInput("bbc.co.uk")
+        assertEquals("bbc.co.uk", composingText)
+        input('r')
+        assertEquals("bbc.co.ukr", text)
+        assertEquals("ukr", composingText)
+        setText("")
+        chainInput("max.com@example.com") // still an address
+        assertEquals("max.com@example.com", composingText)
+    }
+
+    @Test fun aDomainSplitsTwiceIfTwoEndingsGoOnAsWords() {
+        for (typed in listOf("gut.denn.dem", "gut.Danke", "gut.danke", "gut.wie", "gut.com-", "gut.comic.com")) {
+            setText("")
+            chainInput("na $typed")
+            assertEquals("na $typed", text)
+        }
+        assertEquals("comic.com", composingText.removePrefix("gut."))
+        setText("")
+        chainInput("gut.denn.dem")
+        assertEquals("dem", composingText)
+        setText("")
+        chainInput("gut.danke")
+        assertEquals("danke", composingText)
+        assertEquals("gut", lastAddedWord)
         setText("")
         chainInput("gut.Danke")
         assertEquals("Danke", composingText)
+    }
+
+    @Test fun anEndingThatIsAWordNeedsAMarkOfALink() {
+        // these are in the German main dictionary
+        dictionaryWords = setOf("so", "in", "es", "am", "it", "is", "to", "me", "do", "no", "be", "im", "man", "jetzt", "com", "net", "org", "de", "info")
+        for (typed in listOf("ja.so", "ok.in", "gut.es", "da.am", "ja.it", "ja.is", "ja.to", "ja.me", "ja.do", "ja.no", "ja.be", "ja.im", "ja.man", "ja.jetzt", "ja.info")) {
+            setText("")
+            unlearnedWords.clear()
+            chainInput(typed)
+            assertEquals(typed.substringAfter('.'), composingText)
+            assertEquals(typed.substringBefore('.'), lastAddedWord)
+            input(' ')
+            assertEquals("$typed ", text)
+            assertEquals(typed.substringAfter('.'), lastAddedWord)
+            assertEquals(listOf<String>(), unlearnedWords)
+        }
+        for (typed in listOf("ja.so/", "ja.so/a", "www.ja.so", "https://ja.so")) {
+            setText("")
+            chainInput(typed)
+            assertEquals(typed, composingText)
+        }
+        for (typed in listOf("leinss.de", "leinss.com", "leinss.org", "leinss.net", "leinss.xyz", "leinss.app", "leinss.ch", "leinss.at")) {
+            setText("")
+            chainInput(typed)
+            assertEquals(typed, composingText)
+        }
+        // "at" is an English word
+        dictionaryWords = setOf("at", "app")
+        setText("")
+        chainInput("leinss.at")
+        assertEquals("at", composingText)
+        setText("")
+        chainInput("leinss.app")
+        assertEquals("leinss.app", composingText)
+        // without a dictionary nobody knows whether the ending is a word
+        dictionaryWords = null
+        setText("")
+        chainInput("leinss.at")
+        assertEquals("at", composingText)
+        setText("")
+        chainInput("leinss.xyz")
+        assertEquals("leinss.xyz", composingText)
+    }
+
+    @Test fun abbreviationsNumbersAndFilesAreTypedAsBefore() {
+        for (typed in listOf("z.B.", "d.h.", "u.a.", "3.5", "12.30", "main.rs", "readme.md", "z.b. so", "i.d.R.", "1.de", "a..de")) {
+            setText("")
+            lastAddedWord = ""
+            unlearnedWords.clear()
+            chainInput("na $typed")
+            assertEquals("na $typed", text)
+            assertEquals(typed.takeLastWhile { it.isLetter() }, composingText.takeLastWhile { it.isLetter() }, typed)
+            if (typed != "1.de") {
+                assertFalse('.' in composingText, "$typed: $composingText")
+                assertEquals(listOf<String>(), unlearnedWords)
+            }
+        }
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        for ((typed, corrected) in listOf("reedme.md" to "readme", "mian.rs" to "main")) {
+            setText("")
+            chainInput(typed.substringBefore('.'))
+            getAutocorrectedWithSeparatorAfter(corrected, typed.substringBefore('.'), '.')
+            chainInput(typed.substringAfter('.') + " ")
+            assertEquals(corrected + typed.substring(typed.indexOf('.')) + " ", text)
+        }
+    }
+
+    @Test fun comingBackToADomainSelectsAllOfIt() {
+        val domain = "consulting.leinss.xyz"
+        setText("auf $domain. Dann")
+        for (i in 1..domain.length) {
+            setCursorPosition(4 + i)
+            assertEquals(domain, composingText, "cursor after $i characters")
+        }
+        setText("")
+        chainInput("$domain ")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals(domain, composingText)
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("consulting.leinss.xy", text)
+        assertEquals("xy", composingText)
+        input('z')
+        assertEquals(domain, composingText)
+        input('a')
+        assertEquals("consulting.leinss.xyza", text)
+        assertEquals("xyza", composingText)
+
+        dictionaryWords = setOf("so")
+        setText("ja.so gut")
+        setCursorPosition(4)
+        assertEquals("so", composingText)
+    }
+
+    @Test fun aDomainIsNotTouchedWhereItWasOneWordBefore() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        chainInput("leinss.development")
+        assertEquals("leinss.development", composingText)
+        setInputType(InputType.TYPE_CLASS_TEXT)
+        latinIME.prefs().edit { putBoolean(Settings.PREF_URL_DETECTION, true) }
+        setText("")
+        chainInput("leinss.development")
+        assertEquals("leinss.development", text)
+        assertEquals("leinss.development", composingText)
     }
 
     @Test fun aLinkWithAnIpAddressIsOneWord() { // https://github.com/HeliBorg/HeliBoard/issues/2082
@@ -1004,6 +1206,9 @@ class InputLogicTest {
         assertEquals("http://example.com", composingText)
         setText("bla.example.com")
         setCursorPosition(10)
+        assertEquals("bla.example.com", composingText)
+        setText("bla.example.txt")
+        setCursorPosition(10)
         assertEquals("example", composingText)
     }
 
@@ -1069,11 +1274,14 @@ class InputLogicTest {
     @Test fun `intermediate commits in text field without protocol`() {
         chainInput("bla.")
         assertEquals("bla", lastAddedWord)
-        chainInput("com/")
-        assertEquals("com", lastAddedWord)
+        chainInput("txt/")
+        assertEquals("txt", lastAddedWord)
         chainInput("img.jpg")
         assertEquals("img", lastAddedWord)
         assertEquals("jpg", composingText)
+        setText("")
+        chainInput("bla.com/img.jpg") // a domain, so this is a link
+        assertEquals("bla.com/img.jpg", composingText)
     }
 
     @Test fun `intermediate commit in text field without protocol and with URL detection`() {
@@ -1397,6 +1605,7 @@ class InputLogicTest {
         currentInputType = InputType.TYPE_CLASS_TEXT
         lastAddedWord = ""
         unlearnedWords.clear()
+        dictionaryWords = setOf()
         failingTextReads = 0
         losesComposingText = false
         lateTextReads = 0
@@ -1901,8 +2110,13 @@ class ShadowFacilitator2 {
     fun unlearnFromUserHistory(word: String, ngramContext: NgramContext, timeStampInSeconds: Long, eventType: Int) {
         unlearnedWords += word
     }
+    @Implementation
+    fun hasAtLeastOneInitializedMainDictionary() = dictionaryWords != null
+    @Implementation
+    fun isInMainDictionary(word: String) = word in dictionaryWords!!
     companion object {
         var lastAddedWord = ""
         val unlearnedWords = mutableListOf<String>()
+        var dictionaryWords: Set<String>? = setOf() // null without a main dictionary
     }
 }

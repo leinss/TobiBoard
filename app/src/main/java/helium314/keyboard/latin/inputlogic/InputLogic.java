@@ -120,8 +120,13 @@ public final class InputLogic {
     }
 
     public LastComposedWord mLastComposedWord = LastComposedWord.NOT_A_COMPOSED_WORD;
-    // The words since the last space. An "@" or a "//" can show that they are the first part of an address.
+    // The words since the last space. An "@", a "//" or an ending like "com" can show that they are the first part of an address.
     private final ArrayList<LastComposedWord> mWordsSinceSpace = new ArrayList<>();
+    // The same words after they went into a composing domain, with their text as it was in the editor and
+    // the length of the same text as it was typed, see splitDomainAgain.
+    private final ArrayList<LastComposedWord> mWordsInDomain = new ArrayList<>();
+    private String mCommittedTextInDomain = "";
+    private int mTypedLengthInDomain = 0;
     // This has package visibility so it can be accessed from InputLogicHandler.
     /* package */ final WordComposer mWordComposer;
     public final RichInputConnection mConnection;
@@ -162,7 +167,9 @@ public final class InputLogic {
         mLatinIME = latinIME;
         mSuggestionStripViewAccessor = suggestionStripViewAccessor;
         mWordComposer = new WordComposer();
-        mConnection = new RichInputConnection(latinIME);
+        // without a dictionary the ending may be a word
+        mConnection = new RichInputConnection(latinIME, ending -> !mDictionaryFacilitator.hasAtLeastOneInitializedMainDictionary()
+                || mDictionaryFacilitator.isInMainDictionary(ending));
         mInputLogicHandler = new InputLogicHandler(mLatinIME.mHandler, this);
         setFacilitator(dictionaryFacilitator);
     }
@@ -1055,6 +1062,7 @@ public final class InputLogic {
             handleSeparatorEvent(event, inputTransaction, handler);
             addToHistoryIfEmoji(StringUtils.newSingleCodePointString(codePoint), sv);
         } else {
+            if (!isInAddress) splitDomainAgain(sv);
             if (SpaceState.PHANTOM == inputTransaction.getSpaceState()) {
                 if (mWordComposer.isCursorFrontOrMiddleOfComposingWord()) {
                     // If we are in the middle of a recorrection, we need to commit the recorrection
@@ -1074,9 +1082,9 @@ public final class InputLogic {
     /**
      * If {@code continuation} goes on with an e-mail address or a link before the cursor, makes that
      * whole address the composing word, so that the suggestion strip shows it and can add it to the
-     * dictionary. "mail@", "http://" and "www." are the first points at which the text is an address,
-     * and the words before a separator in it are committed by then. An auto-correction of these words
-     * is taken back, and they are removed from the words that go into the user history.
+     * dictionary. "mail@", "http://", "www." and "example.com" are the first points at which the text is
+     * an address, and the words before a separator in it are committed by then. An auto-correction of
+     * these words is taken back, and they are removed from the words that go into the user history.
      *
      * @return whether the composing word is the start of an address that {@code continuation} goes on with
      */
@@ -1101,17 +1109,44 @@ public final class InputLogic {
         final String address = StringUtilsKt.looksLikeAddress(typed + continuation) ? typed : addressInEditor.toString();
         mConnection.setComposingRegion(cursor - length, cursor);
         setComposingWord(address);
+        mCommittedTextInDomain = addressInEditor.toString().substring(0, length - composingLength);
+        mTypedLengthInDomain = address.length() - composingLength;
         mWordsSinceSpace.clear(); // they are a part of the composing word now
         return true;
     }
 
     /**
+     * "gut.de" was a domain until the next "n" of "gut.denn" came. Commits the words before the ending
+     * again as they were, with their auto-correction, and composes only the last word.
+     */
+    private void splitDomainAgain(final SettingsValues sv) {
+        final String typed = mWordComposer.getTypedWord();
+        if (sv.mUrlDetectionEnabled || mWordComposer.isCursorFrontOrMiddleOfComposingWord()
+                || !StringUtilsKt.isDomain(typed) || textBeforeCursorMayBeUrlOrSimilar(sv, false))
+            return;
+        final int start = typed.lastIndexOf('.') + 1;
+        mConnection.commitText(mWordsInDomain.isEmpty() ? typed.substring(0, start)
+                : mCommittedTextInDomain + typed.substring(mTypedLengthInDomain, start), 1);
+        for (final LastComposedWord word : mWordsInDomain) {
+            performAdditionToUserHistoryDictionary(sv, word.mCommittedWord.toString(), word.mNgramContext,
+                    word.mCapitalizedMode == WordComposer.CAPS_MODE_AUTO_SHIFTED);
+        }
+        mWordsSinceSpace.addAll(mWordsInDomain);
+        mWordsInDomain.clear();
+        setComposingWord(typed.substring(start));
+        mWordComposer.unsetResumed();
+        setComposingTextInternal(getTextWithUnderline(mWordComposer.getTypedWord()), 1);
+    }
+
+    /**
      * Returns {@code text} with the words that were committed since the last space as the user typed
-     * them, and unlearns them. The last {@code composingLength} characters are not committed yet.
+     * them, unlearns them and moves them to mWordsInDomain. The last {@code composingLength} characters
+     * are not committed yet.
      */
     private String takeBackCommittedWords(final String text, final int composingLength, final SettingsValues sv) {
         int end = text.length() - composingLength;
         String typed = text.substring(end);
+        mWordsInDomain.clear();
         for (int i = mWordsSinceSpace.size() - 1; i >= 0; --i) {
             final LastComposedWord word = mWordsSinceSpace.get(i);
             final String committed = word.mCommittedWord + word.mSeparatorString;
@@ -1122,6 +1157,7 @@ public final class InputLogic {
             unlearnWord(word.mCommittedWord.toString(), sv, Constants.EVENT_BACKSPACE);
             typed = word.mTypedWord + word.mSeparatorString + separators + typed;
             end = start;
+            mWordsInDomain.add(0, word);
         }
         return text.substring(0, end) + typed;
     }
@@ -1594,7 +1630,8 @@ public final class InputLogic {
 
     /** whether typing leaves {@code word} in one composing word */
     private boolean isOneWord(final String word, final SettingsValues sv) {
-        if (StringUtilsKt.looksLikeAddress(word) || textBeforeCursorMayBeUrlOrSimilar(sv, false)) return true;
+        if (mConnection.getLengthOfAddressBeforeCursor("", !sv.mUrlDetectionEnabled) >= word.length()
+                || textBeforeCursorMayBeUrlOrSimilar(sv, false)) return true;
         for (final int codePoint : StringUtils.toCodePointArray(word)) {
             if (sv.isWordSeparator(codePoint)) return false;
         }
@@ -1831,12 +1868,17 @@ public final class InputLogic {
 
     private void performAdditionToUserHistoryDictionary(final SettingsValues settingsValues,
             final String suggestion, @NonNull final NgramContext ngramContext) {
+        performAdditionToUserHistoryDictionary(settingsValues, suggestion, ngramContext,
+                mWordComposer.wasAutoCapitalized() && !mWordComposer.isMostlyCaps());
+    }
+
+    private void performAdditionToUserHistoryDictionary(final SettingsValues settingsValues,
+            final String suggestion, @NonNull final NgramContext ngramContext, final boolean wasAutoCapitalized) {
         // For addition to user history we want suggestions (even if just for autocorrect) or a gestured word.
         // That's to avoid unintended additions in some sensitive fields, or fields that
         // expect to receive non-words.
         if ((!settingsValues.needsToLookupSuggestions() && !mWordComposer.isBatchMode()) || TextUtils.isEmpty(suggestion))
             return;
-        boolean wasAutoCapitalized = mWordComposer.wasAutoCapitalized() && !mWordComposer.isMostlyCaps();
         String word = StringUtilsKt.stripTrailingSeparatorsAndConnectors(suggestion, settingsValues.mSpacingAndPunctuations);
         // do not learn a part of an address like "mail@example" or "www.example"
         if (StringUtilsKt.looksLikeAddress(suggestion) && !StringUtilsKt.isFullAddress(word)) return;
@@ -2388,6 +2430,7 @@ public final class InputLogic {
         if (alsoResetLastComposedWord) {
             mLastComposedWord = LastComposedWord.NOT_A_COMPOSED_WORD;
             mWordsSinceSpace.clear();
+            mWordsInDomain.clear();
         }
     }
 
@@ -2696,6 +2739,7 @@ public final class InputLogic {
         // LastComposedWord#didCommitTypedWord by string equality of the remembered
         // strings.
         mLastComposedWord = mWordComposer.commitWord(commitType, chosenWord, separatorString, ngramContext);
+        mWordsInDomain.clear();
         if (!separatorString.isEmpty() && !StringUtilsKt.isPartOfAddress(separatorString.charAt(0)))
             mWordsSinceSpace.clear();
         else

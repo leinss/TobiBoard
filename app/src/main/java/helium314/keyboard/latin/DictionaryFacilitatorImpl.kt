@@ -700,6 +700,9 @@ class DictionaryFacilitatorImpl : DictionaryFacilitator {
         return result
     }
 
+    override fun isInMainDictionary(word: String): Boolean =
+        dictionaryGroups.any { it.getDict(Dictionary.TYPE_MAIN)?.isInDictionary(word) == true }
+
     // this is unused, so leave it for now (redirecting to isValidWord seems to defeat the purpose...)
     override fun isValidSuggestionWord(word: String): Boolean {
         return isValidWord(word, DictionaryFacilitator.ALL_DICTIONARY_TYPES, dictionaryGroups[0])

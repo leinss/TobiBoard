@@ -7,12 +7,14 @@ import helium314.keyboard.latin.common.StringUtils
 import helium314.keyboard.latin.common.codePointAt
 import helium314.keyboard.latin.common.codePointBefore
 import helium314.keyboard.latin.common.endsWithWordCodepoint
+import helium314.keyboard.latin.common.findDomain
 import helium314.keyboard.latin.common.findEmailAddress
 import helium314.keyboard.latin.common.findLink
 import helium314.keyboard.latin.common.getFullEmojiAtEnd
 import helium314.keyboard.latin.common.getTouchedWordRange
 import helium314.keyboard.latin.common.getWhitespaceDelimitedTokenAtCursor
 import helium314.keyboard.latin.common.isEmoji
+import helium314.keyboard.latin.common.isDomain
 import helium314.keyboard.latin.common.isFullAddress
 import helium314.keyboard.latin.common.isSingleGrapheme
 import helium314.keyboard.latin.common.moveStepsToCharCount
@@ -127,7 +129,8 @@ class StringUtilsTest {
         checkTextRange("see www.exam", "ple.com/a?b. Or", sp, script, 4, 23)
         checkTextRange("see www.example.com.", " Or", sp, script, 20, 20)
         checkTextRange("(www.exam", "ple.com)", sp, script, 1, 16)
-        checkTextRange("exam", "ple.com", sp, script, 0, 7)
+        checkTextRange("exam", "ple.com", sp, script, 0, 11)
+        checkTextRange("exam", "ple.txt", sp, script, 0, 7)
 
         checkTextRange("..", ".", spUrl, script, 2, 2)
         checkTextRange("...", "", spUrl, script, 3, 3)
@@ -170,10 +173,28 @@ class StringUtilsTest {
         assertEquals(null, find("siehe:https://a", 3))
     }
 
+    @Test fun `find a domain`() {
+        val german = setOf("so", "in", "am", "de", "com")
+        fun find(text: String, cursor: Int = text.length) = findDomain(text, cursor) { it in german }?.let { text.substring(it) }
+        assertEquals("leinss.xyz", find("auf leinss.xyz"))
+        assertEquals("Leinss.de", find("(Leinss.de)", 3))
+        assertEquals("consulting.leinss.xyz", find("consulting.leinss.xyz. Dann", 3))
+        assertEquals("consulting.leinss.xyz", find("consulting.leinss.xyz. Dann", 21))
+        assertEquals("bbc.co.uk/a.b?c", find("bbc.co.uk/a.b?c"))
+        assertEquals("ja.so/", find("ja.so/"))
+        for (text in listOf("", ".de", "de", "a..de", "@leinss.xyz", "ja.so", "ja.so.", "gut.Danke", "gut.danke", "gut.den", "gut.De",
+            "z.B.", "d.h.", "u.a.", "3.5", "12.30", "main.rs", "readme.md", "leinss.xyz.", "leinss.xyz ", "a.de@example.com", "und/oder.de"))
+            assertEquals(null, find(text), text)
+        assertEquals(null, find("leinss.xyz. Dann", 11))
+        assert(isDomain("bbc.co.uk"))
+        for (text in listOf("", "bbc.co.uk/", "www", "mail@example.com", "gut.denn"))
+            assert(!isDomain(text)) { text }
+    }
+
     @Test fun `full address`() {
-        for (word in listOf("mail@example.com", "a.b@c-d.co.uk", "www.example.com", "https://example.com", "http://www.example.com:80/a.b?c", "Https://leinss.xyz#a"))
+        for (word in listOf("mail@example.com", "a.b@c-d.co.uk", "www.example.com", "https://example.com", "http://www.example.com:80/a.b?c", "Https://leinss.xyz#a", "example.com", "leinss.xyz/@a.b"))
             assert(isFullAddress(word)) { word }
-        for (word in listOf("http://", "www.", "www.example", "https://www.example", "https://example/a.com", "http://142.2", "http://localhost:3000", "mail@", "mail@example", "max.muster@example", "mail@example.", "mail@example.c", "3@2.50", "example.com", "@example.com", ""))
+        for (word in listOf("http://", "www.", "www.example", "https://www.example", "https://example/a.com", "http://142.2", "http://localhost:3000", "mail@", "mail@example", "max.muster@example", "mail@example.", "mail@example.c", "3@2.50", "example.txt", "@example.com", ""))
             assert(!isFullAddress(word)) { word }
     }
 
@@ -181,6 +202,7 @@ class StringUtilsTest {
         assertEquals("mail@example.com", wordForDictionary("mail@example.com."))
         assertEquals("mail@example.com", wordForDictionary("mail@example.com"))
         assertEquals("www.example.com/a", wordForDictionary("www.example.com/a?"))
+        assertEquals("leinss.xyz/a", wordForDictionary("leinss.xyz/a?"))
         assertEquals("usw.", wordForDictionary("usw."))
     }
 

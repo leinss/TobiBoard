@@ -47,6 +47,8 @@ import helium314.keyboard.latin.utils.NgramContextUtils;
 import helium314.keyboard.latin.utils.StatsUtils;
 import helium314.keyboard.latin.utils.TextRange;
 
+import kotlin.jvm.functions.Function1;
+
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -150,8 +152,12 @@ public final class RichInputConnection implements PrivateCommandPerformer {
      */
     private long mLastSlowInputConnectionTime = -SLOW_INPUTCONNECTION_PERSIST_MS;
 
-    public RichInputConnection(final InputMethodService parent) {
+    /** tells for the ending of a possible domain like "ja.so" whether it is a word of an active language */
+    private final Function1<String, Boolean> mIsWord;
+
+    public RichInputConnection(final InputMethodService parent, final Function1<String, Boolean> isWord) {
         mParent = parent;
+        mIsWord = isWord;
         mIC = null;
         mNestLevel = 0;
     }
@@ -1045,7 +1051,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
         if (before == null || after == null) {
             return null;
         }
-        return StringUtilsKt.getTouchedWordRange(before, after, script, spacingAndPunctuations);
+        return StringUtilsKt.getTouchedWordRange(before, after, script, spacingAndPunctuations, mIsWord);
     }
 
     /**
@@ -1248,7 +1254,7 @@ public final class RichInputConnection implements PrivateCommandPerformer {
             text.append(buildTailFromCache(mCommittedTextBeforeComposingText, mComposingText, MAX_ADDRESS_LENGTH));
         }
         text.append(continuation);
-        return Math.max(0, StringUtilsKt.lengthOfAddressAtEnd(text, withLinks) - continuation.length());
+        return Math.max(0, StringUtilsKt.lengthOfAddressAtEnd(text, withLinks, mIsWord) - continuation.length());
     }
 
     public boolean wordBeforeCursorMayBeEmail() {
