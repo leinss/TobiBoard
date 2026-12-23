@@ -1097,9 +1097,7 @@ public final class InputLogic {
         final String address = takeBackCommittedWords(addressInEditor.toString(), composingLength, sv);
         mConnection.setComposingRegion(cursor - length, cursor);
         setComposingWord(address);
-        // The committed words are a part of the composing word now, there is no commit to revert.
-        mLastComposedWord = LastComposedWord.NOT_A_COMPOSED_WORD;
-        mWordsSinceSpace.clear();
+        mWordsSinceSpace.clear(); // they are a part of the composing word now
         return true;
     }
 
