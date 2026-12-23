@@ -122,12 +122,13 @@ public final class InputAttributes {
         // autocorrect if explicitly wanted, but also for most multi-line input types (like AOSP keyboard)
         // originally, URI and email were always excluded from autocorrect (in Suggest.java), but this is
         //  and unexpected place, and if the input field explicitly requests autocorrect we should follow the flag
-        mInputTypeShouldAutoCorrect = !flagNoSuggestions && (flagAutoCorrect || (
+        mInputTypeShouldAutoCorrect = flagAutoCorrect || (
                 flagMultiLine
                 && variation != InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT
                 && variation != InputType.TYPE_TEXT_VARIATION_URI
                 && !InputTypeUtils.isEmailVariation(variation)
-        ));
+                && !flagNoSuggestions
+        );
 
         mApplicationSpecifiedCompletionOn = flagAutoComplete && isFullscreenMode;
 

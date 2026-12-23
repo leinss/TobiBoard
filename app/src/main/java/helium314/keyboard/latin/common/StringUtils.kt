@@ -275,7 +275,7 @@ fun findDomain(text: CharSequence, cursor: Int, isWord: (String) -> Boolean = { 
     var end = cursor
     while (end < text.length && isPartOfLink(text[end])) ++end
     val token = text.substring(start, end)
-    val domain = DOMAIN.find(token)?.takeIf { it.range.first == 0 } ?: return null
+    val domain = DOMAIN.matchAt(token, 0) ?: return null
     val ending = domain.groupValues[1]
     val rest = token.substring(domain.value.length)
     if (ending !in DOMAIN_ENDINGS) return null

@@ -183,7 +183,7 @@ class StringUtilsTest {
         assertEquals("bbc.co.uk/a.b?c", find("bbc.co.uk/a.b?c"))
         assertEquals("ja.so/", find("ja.so/"))
         for (text in listOf("", ".de", "de", "a..de", "@leinss.xyz", "ja.so", "ja.so.", "gut.Danke", "gut.danke", "gut.den", "gut.De",
-            "z.B.", "d.h.", "u.a.", "3.5", "12.30", "main.rs", "readme.md", "leinss.xyz.", "leinss.xyz ", "a.de@example.com", "und/oder.de"))
+            "z.B.", "d.h.", "u.a.", "3.5", "12.30", "main.rs", "readme.md", "leinss.xyz.", "leinss.xyz ", "a.de@example.com", "und/oder.de", "main/a.de"))
             assertEquals(null, find(text), text)
         assertEquals(null, find("leinss.xyz. Dann", 11))
         assert(isDomain("bbc.co.uk"))

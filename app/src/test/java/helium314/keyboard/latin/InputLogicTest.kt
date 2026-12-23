@@ -760,11 +760,23 @@ class InputLogicTest {
         assertEquals("na gut.den", text)
         assertEquals("den", composingText)
         assertEquals("gut", lastAddedWord)
+        assertFalse(composer.isResumed) // a resumed word is never corrected
         input('m')
-        // the last word is still corrected, as every word that was just typed
         getAutocorrectedWithSpaceAfter("denn", "denm")
         assertEquals("na gut.denn ", text)
         assertEquals("denn", lastAddedWord)
+
+        // a second ending takes the correction back again
+        setText("")
+        chainInput("gzt")
+        getAutocorrectedWithSeparatorAfter("gut", "gzt", '.')
+        input('d')
+        input('e'.code, changesTextBefore = true)
+        input('n'.code, changesTextBefore = true)
+        chainInput(".xy")
+        assertEquals("gut.den.xy", text)
+        input('z'.code, changesTextBefore = true)
+        assertEquals("gzt.den.xyz", text)
 
         setText("")
         chainInput("bbc.co.uk")
@@ -775,6 +787,31 @@ class InputLogicTest {
         setText("")
         chainInput("max.com@example.com") // still an address
         assertEquals("max.com@example.com", composingText)
+    }
+
+    @Test fun anAutocorrectionDoesNotComeBackInADomainThatIsDone() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        fun typeCorrectedDomain() {
+            chainInput("gzt")
+            getAutocorrectedWithSeparatorAfter("gut", "gzt", '.')
+            input('d')
+            input('e'.code, changesTextBefore = true)
+            assertEquals("gzt.de", composingText)
+        }
+        typeCorrectedDomain()
+        input(' ')
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("gzt.de", composingText)
+        input('n')
+        assertEquals("gzt.den", text)
+
+        setText("foo.de ")
+        typeCorrectedDomain()
+        setCursorPosition(6)
+        assertEquals("foo.de", composingText)
+        input('n')
+        assertEquals("foo.den gzt.de", text)
+        assertEquals("den", composingText)
     }
 
     @Test fun aDomainSplitsTwiceIfTwoEndingsGoOnAsWords() {
@@ -820,6 +857,10 @@ class InputLogicTest {
             chainInput(typed)
             assertEquals(typed, composingText)
         }
+        setText("")
+        chainInput("ja.so/")
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("so", composingText)
         // "at" is an English word
         dictionaryWords = setOf("at", "app")
         setText("")
@@ -880,6 +921,11 @@ class InputLogicTest {
         input('a')
         assertEquals("consulting.leinss.xyza", text)
         assertEquals("xyza", composingText)
+
+        setText("foo.de")
+        setCursorPosition(2)
+        input('x')
+        assertEquals("foxo.de", text)
 
         dictionaryWords = setOf("so")
         setText("ja.so gut")
@@ -1106,6 +1152,16 @@ class InputLogicTest {
         setText("") // another field
         chainInput("hello")
         assertEquals("hello", composingText)
+
+        setText("")
+        setInputType(InputType.TYPE_CLASS_TEXT) // did not ask for no suggestions
+        losesComposingText = true
+        latinIME.onEvent(Event.createEventForCodePointFromUnknownSource('h'.code))
+        handleMessages()
+        latinIME.onEvent(Event.createEventForCodePointFromUnknownSource('i'.code))
+        handleMessages()
+        assertTrue(settingsValues.needsToLookupSuggestions())
+        assertTrue(settingsValues.isSuggestionsEnabledPerUserSettings)
     }
 
     @Test fun aLateFieldKeepsItsSuggestions() {

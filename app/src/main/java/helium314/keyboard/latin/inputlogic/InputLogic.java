@@ -1121,8 +1121,8 @@ public final class InputLogic {
      */
     private void splitDomainAgain(final SettingsValues sv) {
         final String typed = mWordComposer.getTypedWord();
-        if (sv.mUrlDetectionEnabled || mWordComposer.isCursorFrontOrMiddleOfComposingWord()
-                || !StringUtilsKt.isDomain(typed) || textBeforeCursorMayBeUrlOrSimilar(sv, false))
+        if (!StringUtilsKt.isDomain(typed) || mWordComposer.isCursorFrontOrMiddleOfComposingWord()
+                || textBeforeCursorMayBeUrlOrSimilar(sv, false))
             return;
         final int start = typed.lastIndexOf('.') + 1;
         mConnection.commitText(mWordsInDomain.isEmpty() ? typed.substring(0, start)

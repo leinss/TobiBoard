@@ -367,7 +367,6 @@ public class SettingsValues {
      * gets the focus or a setting changes.
      */
     public void stopOverridingNoSuggestions() {
-        if (mInputAttributes.mShouldShowSuggestions) return;
         mOverrideShowingSuggestions = false;
         mSuggestionsEnabledPerUserSettings = false;
     }
