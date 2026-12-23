@@ -343,9 +343,13 @@ private fun isLink(address: String) = findLink(address, 0) != null || findDomain
 fun containsAddress(word: String) =
     word.indexOf('@') > 0 || "://" in word || word.splitOnWhitespace().any { lengthOfAddressAtEnd(it) > 0 }
 
-/** whether there is a link after the last space in [text], also with text after it, like "example.com/?a=b,c*" */
-private fun endsInLink(text: CharSequence): Boolean {
-    val part = text.takeLastWhile { !it.isWhitespace() }
+/**
+ * Whether [word] follows a link without a space, like the "d" of "example.com/?a=b,c*d". [textBeforeCursor] ends with
+ * the word or with the first letters of it.
+ */
+fun followsLink(word: String, textBeforeCursor: CharSequence): Boolean {
+    val lettersBeforeCursor = (word.length downTo 0).first { textBeforeCursor.endsWith(word.take(it)) }
+    val part = textBeforeCursor.dropLast(lettersBeforeCursor).takeLastWhile { !it.isWhitespace() }
     return "://" in part || LINK_START.containsMatchIn(part) || '=' in part.toString().substringAfter('?', "")
         || part.split(NO_PART_OF_DOMAIN).any { findDomain(it, 0) != null }
 }
@@ -357,7 +361,7 @@ private fun endsInLink(text: CharSequence): Boolean {
  * the host in the address of a server look like one. A part like "mail@example" is not learned.
  */
 fun wordToLearn(word: String, textBeforeCursor: CharSequence?, spacingAndPunctuations: SpacingAndPunctuations): String? {
-    if (textBeforeCursor != null && endsInLink(textBeforeCursor.removeSuffix(word))) return null
+    if (textBeforeCursor != null && followsLink(word, textBeforeCursor)) return null
     if (!containsAddress(word)) // "localhost/a?b=c" is one word in a field for links
         return stripTrailingSeparatorsAndConnectors(word, spacingAndPunctuations).takeIf { stripped -> stripped.none { it in "/?#" } }
     val address = wordForDictionary(word)

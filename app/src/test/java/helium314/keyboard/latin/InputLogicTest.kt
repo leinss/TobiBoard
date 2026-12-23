@@ -1279,6 +1279,16 @@ class InputLogicTest {
         assertEquals("an maxso ", removesAtSign.text)
         removesAtSign.close()
 
+        // the next field starts with the same text
+        val refused = RealField(InputFilter { source, start, end, _, _, _ -> source.substring(start, end).let { if ('@' in it) it.replace("@", "") else null } })
+        refused.type("max@")
+        refused.close()
+        val next = RealField(text = "max")
+        next.type("s")
+        assertEquals("maxs", next.text)
+        assertEquals("maxs", composer.typedWord)
+        next.close()
+
         val upperCase = RealField(InputFilter.AllCaps())
         upperCase.type("max@so.de max.muster@so ")
         assertEquals("MAX@SO.DE MAX.MUSTER@SO ", upperCase.text)
@@ -1346,6 +1356,19 @@ class InputLogicTest {
         learnedWords.clear()
         chainInput("und/oder,dann max@example.com,anna ")
         assertEquals(listOf("und", "oder", "dann", "max@example.com", "anna"), learnedWords)
+        // a word that gets a letter inside is learned when the cursor moves away
+        for ((text, learned) in listOf("https://example.com/?k=ab,huner" to "", "example.com*huner" to "", "an huner" to "hunter", "example.com huner" to "hunter")) {
+            val field = RealField()
+            field.type(text)
+            field.moveCursor(text.length - 2)
+            handleMessages()
+            lastAddedWord = ""
+            field.type("t")
+            assertTrue(field.text.endsWith("hunter"), field.text)
+            field.moveCursor(0)
+            assertEquals(learned, lastAddedWord, text)
+            field.close()
+        }
         // in fields and with settings that keep more in one word
         currentInputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         for (typed in listOf("localhost:3000/reset?token=abc", "ftp://$login@example.com", "example.com/reset?token=abc")) {
@@ -1539,7 +1562,7 @@ class InputLogicTest {
     }
 
     /** An EditText with the connection that Android makes for it. Replaces the simulated field until [close]. */
-    private inner class RealField(vararg filters: InputFilter, wrap: (InputConnection) -> InputConnection = { it }) {
+    private inner class RealField(vararg filters: InputFilter, text: String = "", wrap: (InputConnection) -> InputConnection = { it }) {
         private val view = EditText(latinIME).apply { this.filters = filters }
         val text get() = view.text.toString()
         val cursor get() = view.selectionStart
@@ -1549,6 +1572,8 @@ class InputLogicTest {
         init {
             messages.clear()
             delayedMessages.clear()
+            view.setText(text)
+            view.setSelection(text.length)
             realConnection = wrap(view.onCreateInputConnection(EditorInfo()))
             val ei = EditorInfo()
             ei.inputType = currentInputType

@@ -189,6 +189,9 @@ public final class InputLogic {
     public void startInput(final String combiningSpec, final SettingsValues settingsValues) {
         mEnteredText = null;
         mWordBeingCorrectedByCursor = null;
+        mWordBeforeSeparator = null;
+        mTextBeforeSeparator = "";
+        mMayHaveLostSeparator = false;
         mConnection.onStartInput();
         if (!mWordComposer.getTypedWord().isEmpty()) {
             // For messaging apps that offer send button, the IME does not get the opportunity
@@ -561,7 +564,10 @@ public final class InputLogic {
                 && (settingsValues.isWordCodePoint(processedEvent.getCodePoint())
                     || processedEvent.getKeyCode() == KeyCode.DELETE)
                 ) {
-            mWordBeingCorrectedByCursor = getWordAtCursor(settingsValues, currentKeyboardScript);
+            final String word = getWordAtCursor(settingsValues, currentKeyboardScript);
+            // checked here, because the word is learned only when the cursor is somewhere else
+            final CharSequence text = mConnection.getTextBeforeCursor(word.length() + RichInputConnection.MAX_ADDRESS_LENGTH, 0);
+            mWordBeingCorrectedByCursor = text != null && StringUtilsKt.followsLink(word, text) ? null : word;
         }
         if (!inputTransaction.didAutoCorrect() && processedEvent.getKeyCode() != KeyCode.SHIFT
                 && processedEvent.getKeyCode() != KeyCode.CAPS_LOCK
