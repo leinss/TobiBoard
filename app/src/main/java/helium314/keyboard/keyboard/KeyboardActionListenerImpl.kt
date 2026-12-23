@@ -300,11 +300,9 @@ class KeyboardActionListenerImpl(private val latinIME: LatinIME, private val inp
         //     -> this is "fixed" now using AppWorkarounds.adjustInputType
         val variation = InputType.TYPE_MASK_VARIATION and Settings.getValues().mInputAttributes.mInputType
         if (variation != InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT
-                && inputLogic.moveCursorByAndReturnIfInsideComposingWord(moveSteps)) {
+                && inputLogic.moveCursorInsideComposingWord(moveSteps)) {
             // no need to finish input and restart suggestions if we're still in the word
             // this is a noticeable performance improvement when moving through long words
-            val newPosition = connection.expectedSelectionStart + moveSteps
-            connection.setSelection(newPosition, newPosition)
             return true
         }
 

@@ -339,6 +339,12 @@ public final class WordComposer {
         return mTypedWordCache.toString();
     }
 
+    /** the part of the typed word that is before the cursor */
+    public String getTypedWordBeforeCursor() {
+        final String word = getTypedWord();
+        return word.substring(0, word.offsetByCodePoints(0, mCursorPositionWithinWord));
+    }
+
     /**
      * Whether this composer is composing or about to compose a word in which only the first letter
      * is a capital.
@@ -458,7 +464,7 @@ public final class WordComposer {
         // the last composed word to ensure this does not happen.
         final LastComposedWord lastComposedWord = new LastComposedWord(mEvents,
                 mInputPointers, mTypedWordCache.toString(), committedWord, separatorString,
-                ngramContext, mCapitalizedMode);
+                ngramContext, mCapitalizedMode, type);
         mInputPointers.reset();
         if (type != LastComposedWord.COMMIT_TYPE_DECIDED_WORD
                 && type != LastComposedWord.COMMIT_TYPE_MANUAL_PICK) {

@@ -5,13 +5,16 @@ import android.inputmethodservice.InputMethodService
 import android.os.Bundle
 import android.os.Handler
 import android.os.Message
+import android.text.InputFilter
 import android.text.InputType
 import android.view.KeyEvent
 import android.view.inputmethod.*
+import android.widget.EditText
 import androidx.core.content.edit
 import helium314.keyboard.ShadowInputMethodManager2
 import helium314.keyboard.ShadowLocaleManagerCompat
 import helium314.keyboard.event.Event
+import helium314.keyboard.keyboard.KeyboardActionListener
 import helium314.keyboard.keyboard.KeyboardSwitcher
 import helium314.keyboard.keyboard.MainKeyboardView
 import helium314.keyboard.keyboard.internal.keyboard_parser.floris.KeyCode
@@ -22,6 +25,7 @@ import helium314.keyboard.latin.SuggestedWords.SuggestedWordInfo
 import helium314.keyboard.latin.common.Constants
 import helium314.keyboard.latin.common.LocaleUtils.constructLocale
 import helium314.keyboard.latin.common.StringUtils
+import helium314.keyboard.latin.common.looksLikeAddress
 import helium314.keyboard.latin.inputlogic.InputLogic
 import helium314.keyboard.latin.inputlogic.SpaceState
 import helium314.keyboard.latin.settings.Settings
@@ -42,6 +46,7 @@ import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowLog
 import java.util.*
 import kotlin.math.min
+import kotlin.random.Random
 import kotlin.streams.asSequence
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -1008,6 +1013,11 @@ class InputLogicTest {
         setText("an $link. Next")
         for (i in 1..link.length) {
             setCursorPosition(3 + i)
+            assertEquals(link, composingText, "cursor after $i characters")
+        }
+        for (i in 1..link.length) {
+            setCursorPosition(0)
+            setCursorPosition(3 + i)
             // between the ":" and the two "/" the cursor touches no word
             assertEquals(if (i in 6..7) "" else link, composingText, "cursor after $i characters")
         }
@@ -1047,9 +1057,356 @@ class InputLogicTest {
         }
     }
 
-    // --- a field that asks for no suggestions ---
+    @Test fun aCursorThatMovedAndCameBackDoublesNoText() {
+        for ((before, after) in listOf("mail" to "@ex", "Hallo example" to ".com", "Hallo www" to ".ex", "na gut.de" to "nn ", "max" to " so")) {
+            for (steps in 1..3) {
+                val field = RealField()
+                field.type(before)
+                field.act { swipeSpaceBar(-steps) }
+                field.act { swipeSpaceBar(steps) }
+                field.type(after)
+                assertEquals(before + after, field.text)
+                assertEquals(field.text, connection.getTextBeforeCursor(100, 0).toString())
+                assertEquals(field.cursor, connection.expectedSelectionStart)
+                field.close()
+            }
+        }
+        // the user touches the word instead of the space bar, the second one is not resumed because it starts with a digit
+        for (word in listOf("mail", "3abc")) {
+            val field = RealField()
+            field.type(word)
+            field.moveCursor(2)
+            handleMessages()
+            field.moveCursor(4)
+            handleMessages()
+            field.type("de")
+            assertEquals("${word}de", field.text)
+            field.close()
+        }
+        val field = RealField()
+        field.type("mail")
+        field.moveCursor(2)
+        field.moveCursor(4)
+        field.type("@ex")
+        assertEquals("mail@ex", field.text)
+        field.close()
+    }
 
-    private val noSuggestionsField = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+    @Test fun aTextThatTheAppChangedIsNotDoubled() {
+        val field = RealField()
+        field.type("Hallo example.c")
+        field.changeText("Hallo exam.c") // without a report to the keyboard
+        field.type("om")
+        assertEquals("Hallo exam.com", field.text)
+        field.close()
+    }
+
+    @Test fun aPickedSuggestionStaysInAnAddress() {
+        chainInput("lein")
+        pickSuggestion("leinss")
+        input(".com")
+        assertEquals("leinss.com", text)
+        assertEquals("leinss.com", composingText)
+
+        latinIME.prefs().edit { putBoolean(Settings.PREF_AUTOSPACE_AFTER_SUGGESTION, false) }
+        setText("")
+        chainInput("must")
+        pickSuggestion("muster")
+        input('@')
+        assertEquals("muster@", text)
+        setText("")
+        chainInput("must")
+        pickSuggestion("muster")
+        chainInput(".de")
+        assertEquals("muster.de", text)
+        assertEquals("muster.de", composingText)
+
+        // a correction before a picked word is still taken back
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        setText("")
+        chainInput("max")
+        getAutocorrectedWithSeparatorAfter("Max", "max", '.')
+        chainInput("must")
+        pickSuggestion("muster")
+        input('@'.code, changesTextBefore = true)
+        assertEquals("max.muster@", text)
+    }
+
+    @Test fun anAutocorrectionComesBackAfterABackspace() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        chainInput("na gzt")
+        getAutocorrectedWithSeparatorAfter("gut", "gzt", '.')
+        input('d')
+        input('e'.code, changesTextBefore = true)
+        assertEquals("na gzt.de", text)
+        lastAddedWord = ""
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("na gut.d", text)
+        assertEquals("d", composingText)
+        assertEquals("gut", lastAddedWord)
+        assertFalse(composer.isResumed)
+        chainInput("ann ")
+        assertEquals("na gut.dann ", text)
+
+        setText("")
+        chainInput("max")
+        getAutocorrectedWithSeparatorAfter("Max", "max", '.')
+        chainInput("muster")
+        input('@'.code, changesTextBefore = true)
+        assertEquals("max.muster@", text)
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("Max.muster", text)
+        assertEquals("muster", composingText)
+        input('@'.code, changesTextBefore = true)
+        assertEquals("max.muster@", text)
+
+        setText("")
+        chainInput("http")
+        getAutocorrectedWithSeparatorAfter("HTTP", "http", ':')
+        input('/')
+        input('/'.code, changesTextBefore = true)
+        assertEquals("http://", text)
+        functionalKeyPress(KeyCode.DELETE)
+        assertEquals("HTTP:/", text)
+        assertEquals("", composingText)
+    }
+
+    @Test fun aFieldThatRefusesTheAtSignKeepsTheWord() {
+        val onlyLetters = InputFilter { source, start, end, _, _, _ -> if (source.substring(start, end).all { it.isLetterOrDigit() || it == ' ' }) null else "" }
+        val field = RealField(onlyLetters)
+        field.type("an max")
+        field.type("@")
+        assertEquals("an max", field.text)
+        field.type("a so")
+        assertEquals("an maxa so", field.text)
+        field.close()
+
+        val upperCase = RealField(InputFilter.AllCaps())
+        upperCase.type("max@so.de max.muster@so ")
+        assertEquals("MAX@SO.DE MAX.MUSTER@SO ", upperCase.text)
+        upperCase.close()
+
+        val withoutAnswers = RealField(wrap = {
+            object : InputConnectionWrapper(it, false) { override fun getTextBeforeCursor(n: Int, flags: Int) = "" }
+        })
+        withoutAnswers.type("max@so ")
+        assertEquals("max@so ", withoutAnswers.text)
+        withoutAnswers.close()
+    }
+
+    @Test fun anOldWordAfterADomainIsNotCorrected() {
+        setInputType(InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        setText("foo.de")
+        setCursorPosition(6)
+        input('n')
+        assertEquals("den", composingText)
+        assertTrue(composer.isResumed)
+        setText("")
+        chainInput("foo.den")
+        assertEquals("den", composingText)
+        assertFalse(composer.isResumed)
+    }
+
+    // --- random typing into a real text field ---
+
+    /**
+     * Types random keys, moves the cursor and picks suggestions, and compares the field with a plain string
+     * after each step. A correction only changes the case here, so nothing else may differ.
+     * TOBIBOARD_RANDOM_SECONDS sets how long it runs.
+     */
+    @Test fun randomTypingLosesAndDoublesNothing() {
+        ShadowLog.stream = null
+        val seconds = System.getenv("TOBIBOARD_RANDOM_SECONDS")?.toLong()
+        val end = System.nanoTime() + (seconds ?: 0) * 1_000_000_000
+        var seed = System.getenv("TOBIBOARD_RANDOM_SEED")?.toInt() ?: 0
+        val found = linkedMapOf<String, String>()
+        while (if (seconds == null) seed < 300 else System.nanoTime() < end) {
+            val random = Random(seed++)
+            val setup = RandomSetup(random)
+            var steps = randomSteps(random)
+            var fault = typeRandomSteps(setup, steps) ?: continue
+            // drop all steps that the fault does not need
+            var i = 0
+            while (i < steps.size) {
+                val fewer = steps.filterIndexed { index, _ -> index != i }
+                val sameFault = typeRandomSteps(setup, fewer)
+                if (sameFault == null) ++i
+                else {
+                    steps = fewer
+                    fault = sameFault
+                }
+            }
+            found.putIfAbsent(steps.joinToString(" "), "$setup: $fault")
+        }
+        println("random typing: $seed sequences, ${found.size} different faults")
+        assertTrue(found.isEmpty(), found.entries.take(40).joinToString("\n", "$seed sequences, ${found.size} faults\n") { "${it.key}   ${it.value}" })
+    }
+
+    private class RandomSetup(random: Random) {
+        val inputType = listOf(
+            InputType.TYPE_CLASS_TEXT, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT, noSuggestionsField,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
+        ).random(random)
+        val autospaceAfterSuggestion = random.nextBoolean()
+        val urlDetection = random.nextInt(6) == 0
+        val typesFast = random.nextBoolean() // delayed messages of the keyboard come after some more keys
+        override fun toString() = "[type ${inputType.toString(16)}, autospace $autospaceAfterSuggestion, url $urlDetection, fast $typesFast]"
+    }
+
+    private fun randomSteps(random: Random): List<String> {
+        val parts = listOf("mail", "example", "max", "www", "http://", ".de", ".xyz", "so", "nn", "gut.de")
+        val steps = mutableListOf<String>()
+        while (steps.size < 14) when (random.nextInt(12)) {
+            0, 1, 2 -> parts.random(random).forEach { steps += it.toString() }
+            3 -> steps += "abcdemno3".random(random).toString()
+            4 -> steps += "@"
+            5 -> steps += "."
+            6 -> steps += listOf("/", " ", " ").random(random)
+            7 -> repeat(random.nextInt(1, 4)) { steps += "DEL" }
+            8 -> random.nextInt(1, 4).let { count -> // go back to where the cursor was in half of the cases
+                val move = listOf("", "", "TAP_").random(random) // by a swipe on the space bar or a tap into the field
+                steps += "${move}LEFT$count"
+                if (random.nextBoolean()) steps += "${move}RIGHT$count"
+            }
+            9 -> steps += "PICK"
+            10 -> steps += "CORRECT"
+            11 -> steps += ".com"
+        }
+        return steps
+    }
+
+    /** @return what is wrong, or null */
+    private fun typeRandomSteps(setup: RandomSetup, steps: List<String>): String? {
+        latinIME.prefs().edit {
+            putBoolean(Settings.PREF_AUTOSPACE_AFTER_SUGGESTION, setup.autospaceAfterSuggestion)
+            putBoolean(Settings.PREF_URL_DETECTION, setup.urlDetection)
+            putBoolean(Settings.PREF_BACKSPACE_REVERTS_AUTOCORRECT, false)
+            putBoolean(Settings.PREF_KEY_USE_DOUBLE_SPACE_PERIOD, false)
+        }
+        dictionaryWords = setOf("so")
+        currentInputType = setup.inputType
+        val field = RealField()
+        try {
+            var before = ""
+            var after = ""
+            var mayInsertSpace = false
+            for ((index, step) in steps.withIndex()) {
+                if (!setup.typesFast) handleMessages()
+                var keepsSpace = false
+                val fault = try {
+                    when {
+                        step == "DEL" -> {
+                            field.act { pressDelete() }
+                            before = before.dropLast(1)
+                        }
+                        "LEFT" in step || "RIGHT" in step -> {
+                            val left = "LEFT" in step
+                            val count = step.last().digitToInt().coerceAtMost(if (left) before.length else after.length)
+                            if (count == 0) continue
+                            val text = before + after
+                            val cursor = before.length + if (left) -count else count
+                            if (step.startsWith("TAP")) field.moveCursor(cursor) else field.act { swipeSpaceBar(cursor - before.length) }
+                            before = text.take(cursor)
+                            after = text.drop(cursor)
+                        }
+                        step == "PICK" -> {
+                            if (!composer.isComposingWord) continue
+                            val start = field.composingStart
+                            val word = field.text.substring(start, field.composingEnd) + "zz"
+                            after = field.text.drop(field.composingEnd)
+                            before = before.take(start) + word
+                            field.act { latinIME.pickSuggestionManually(SuggestedWordInfo(word, "", 0, 0, null, 0, 0)) }
+                        }
+                        step == "CORRECT" -> {
+                            if (!composer.isComposingWord || composer.isResumed || composer.isCursorFrontOrMiddleOfComposingWord
+                                || !settingsValues.mAutoCorrectEnabled || looksLikeAddress(composer.typedWord)) continue
+                            val typed = SuggestedWordInfo(composer.typedWord, "", 0, 0, null, 0, 0)
+                            val corrected = SuggestedWordInfo(composer.typedWord.uppercase(), "", 0, 0, null, 0, 0)
+                            inputLogic.setSuggestedWords(SuggestedWords(ArrayList(listOf(typed, corrected)), null, typed, false, true, false, 0, 0))
+                        }
+                        else -> {
+                            field.act { if (step.length == 1) latinIME.onEvent(Event.createEventForCodePointFromUnknownSource(step[0].code)) else latinIME.onTextInput(step) }
+                            // the automatic space after a picked word comes before the next word, also after a "."
+                            if (mayInsertSpace && field.text.equals("$before $step$after", true)) before += " "
+                            else if (step == ".") keepsSpace = mayInsertSpace
+                            // the ".com" key adds no second "."
+                            before += if (step == ".com" && before.endsWith('.')) "com" else step
+                        }
+                    }
+                    if (step != "CORRECT") mayInsertSpace = keepsSpace || (step == "PICK" && setup.autospaceAfterSuggestion)
+                    when {
+                        !field.text.equals(before + after, true) -> "'${field.text}' instead of '$before$after'"
+                        field.cursor != before.length -> "cursor ${field.cursor} instead of ${before.length} in '${field.text}'"
+                        else -> null
+                    }
+                } catch (e: Throwable) {
+                    e.toString()
+                }
+                if (fault != null) return "after ${steps.take(index + 1).joinToString(" ")}: $fault"
+            }
+            return null
+        } finally {
+            field.close()
+        }
+    }
+
+    private fun swipeSpaceBar(steps: Int) {
+        val listener = LatinIME::class.java.getDeclaredField("mKeyboardActionListener").apply { isAccessible = true }.get(latinIME)
+        (listener as KeyboardActionListener).onHorizontalSpaceSwipe(steps)
+    }
+
+    private fun pressDelete() =
+        latinIME.onEvent(Event.createSoftwareKeypressEvent(Event.NOT_A_CODE_POINT, KeyCode.DELETE, 0, Constants.NOT_A_COORDINATE, Constants.NOT_A_COORDINATE, false))
+
+    /** An EditText with the connection that Android makes for it. Replaces the simulated field until [close]. */
+    private inner class RealField(vararg filters: InputFilter, wrap: (InputConnection) -> InputConnection = { it }) {
+        private val view = EditText(latinIME).apply { this.filters = filters }
+        val text get() = view.text.toString()
+        val cursor get() = view.selectionStart
+        val composingStart get() = BaseInputConnection.getComposingSpanStart(view.text)
+        val composingEnd get() = BaseInputConnection.getComposingSpanEnd(view.text)
+
+        init {
+            messages.clear()
+            delayedMessages.clear()
+            realConnection = wrap(view.onCreateInputConnection(EditorInfo()))
+            val ei = EditorInfo()
+            ei.inputType = currentInputType
+            latinIME.mHandler.onStartInput(ei, false)
+            latinIME.mHandler.onStartInputView(ei, false)
+            handleMessages()
+        }
+
+        /** runs [action] and reports the new cursor position, as the text field does */
+        fun act(action: () -> Unit) {
+            val old = cursor
+            action()
+            handleMessages(false)
+            latinIME.onUpdateSelection(old, old, cursor, cursor, composingStart, composingEnd)
+            handleMessages(false)
+        }
+
+        fun moveCursor(position: Int) {
+            val old = cursor
+            view.setSelection(position)
+            latinIME.onUpdateSelection(old, old, cursor, cursor, composingStart, composingEnd)
+            handleMessages(false)
+        }
+
+        fun changeText(newText: String) = view.setText(newText).also { view.setSelection(newText.length) }
+
+        fun type(text: String) = text.forEach { act { latinIME.onEvent(Event.createEventForCodePointFromUnknownSource(it.code)) } }
+
+        fun close() {
+            messages.clear()
+            delayedMessages.clear()
+            realConnection = null
+        }
+    }
+
+    // --- a field that asks for no suggestions ---
 
     @Test fun aFieldThatAsksForNoSuggestionsShowsThemByDefault() {
         setInputType(noSuggestionsField)
@@ -1136,14 +1493,17 @@ class InputLogicTest {
         assertTrue(settingsValues.needsToLookupSuggestions()) // the field may only be late
         assertEquals("", text)
 
-        chainInput("ello you")
+        latinIME.onEvent(Event.createEventForCodePointFromUnknownSource('e'.code)) // brings the lost letter back
+        handleMessages()
+        assertEquals("he", text)
+        chainInput("llo you")
         assertFalse(settingsValues.needsToLookupSuggestions())
         assertFalse(settingsValues.isSuggestionsEnabledPerUserSettings)
-        assertEquals("ello you", text) // nothing is lost or doubled after the first letter
+        assertEquals("hello you", text)
         assertEquals("", composingText)
         functionalKeyPress(KeyCode.DELETE)
         input(".com")
-        assertEquals("ello yo.com", text)
+        assertEquals("hello yo.com", text)
         restartInput() // for example after a rotation
         chainInput("a")
         assertEquals("", composingText)
@@ -1175,6 +1535,27 @@ class InputLogicTest {
         assertEquals("hello you there ", text)
         chainInput("again")
         assertEquals("again", composingText)
+    }
+
+    @Test fun aFieldThatChangesTheComposingTextDoublesNothing() {
+        currentInputType = noSuggestionsField
+        val field = RealField(wrap = {
+            object : InputConnectionWrapper(it, false) {
+                override fun setComposingText(text: CharSequence, newCursorPosition: Int) = super.commitText(text.toString().uppercase(), newCursorPosition)
+            }
+        })
+        field.type("hello you")
+        assertEquals("Hello you", field.text)
+        field.close()
+    }
+
+    @Test fun aVeryLateFieldDoublesNothing() {
+        setInputType(noSuggestionsField)
+        lateTextReads = 2 // also the check at the next key gets the old text
+        latinIME.onEvent(Event.createEventForCodePointFromUnknownSource('h'.code))
+        handleMessages()
+        chainInput("ello")
+        assertEquals("hello", text)
     }
 
     @Test fun noCapitalLetterInsideAnAddress() {
@@ -1656,6 +2037,7 @@ class InputLogicTest {
     fun reset() {
         // reset input connection & facilitator
         currentScript = ScriptUtils.SCRIPT_LATIN
+        realConnection = null
         text = ""
         batchEdit = 0
         currentInputType = InputType.TYPE_CLASS_TEXT
@@ -1880,11 +2262,12 @@ class InputLogicTest {
     }
 
     // always need to handle messages for proper simulation
-    private fun handleMessages() {
+    private fun handleMessages(withDelayed: Boolean = true) {
         while (messages.isNotEmpty()) {
             latinIME.mHandler.handleMessage(messages.first())
             messages.removeAt(0)
         }
+        if (!withDelayed) return
         while (delayedMessages.isNotEmpty()) {
             val msg = delayedMessages.first()
             if (msg.what != 2) // MSG_UPDATE_SUGGESTION_STRIP, we want to ignore it because it's irrelevant and has a 500 ms timeout
@@ -1914,6 +2297,9 @@ private var losesComposingText = false
 // so many reads get the text without its last character
 private var lateTextReads = 0
 private var batchEdit = 0
+// used instead of the simulated field below
+private var realConnection: InputConnection? = null
+private const val noSuggestionsField = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
 private var text = ""
 private var selectionStart = 0
 private var selectionEnd = 0
@@ -2122,7 +2508,7 @@ class ShadowInputMethodService {
         // anything else?
     }
     @Implementation
-    fun getCurrentInputConnection() = ic
+    fun getCurrentInputConnection() = realConnection ?: ic
     @Implementation
     fun isInputViewShown() = true // otherwise selection updates will do nothing
 }

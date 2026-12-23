@@ -255,10 +255,10 @@ private val LINK_PREFIX = Regex("^(https?://)?(www\\.)?", RegexOption.IGNORE_CAS
 private val LINK_START = Regex("(?<![\\p{L}\\p{N}@._/-])(https?://|www\\.)", RegexOption.IGNORE_CASE)
 
 // The common endings of a domain. Left out are endings of files (cc, md, mov, pm, ps, py, rs, sh, zip) and rare
-// ones that many words start with (la, li, pe, si).
+// ones that many words start with (la, li, pe, si). "il" and "im" are in the English dictionaries, but marked as no words.
 private val DOMAIN_ENDINGS = ("com net org info biz xyz app dev io ai co me tv shop online site store blog cloud tech page link " +
     "club live news pro name mobi edu gov int eu de at ch uk us ca au nz ie fr be nl lu es pt it pl cz sk hr hu ro bg gr tr " +
-    "se no dk fi is ee lv lt ru ua jp cn kr hk tw sg th vn id in il za br mx ar am do so to im fm gg ly " +
+    "se no dk fi is ee lv lt ru ua jp cn kr hk tw sg th vn id in za br mx ar am do so to fm gg ly " +
     "berlin hamburg koeln wien bayern jetzt").split(' ').toHashSet()
 // Some dictionaries have these as words, but they are hardly ever typed as a word right after a period.
 private val ENDINGS_THAT_ARE_NO_WORDS = "com net org de ch app xyz dev io ai co".split(' ').toHashSet()
